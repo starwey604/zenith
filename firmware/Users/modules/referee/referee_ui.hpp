@@ -117,10 +117,18 @@ namespace referee_ui
 
         inline bool sendFrame(std::uint16_t cmd_id, const std::uint8_t* data, std::uint16_t len)
         {
-            // 帧：A5 | len(2) | seq | CRC8 | cmd(2) | data | CRC16(2)
-            // DMA 期间缓冲必须常驻，所以用 static
-            static std::uint8_t frame[160];
-            for (int i = 0; i < 160; ++i) frame[i] = 0;
+            // Frame: A5 | len(2) | seq | CRC8 | cmd(2) | data | CRC16(2).
+            // Check UART TX state and length BEFORE touching the shared DMA buffer or seq,
+            // so a busy call never corrupts an in-flight DMA transfer.
+            constexpr std::size_t kMaxFrameSize = 160;
+            if (len > kMaxFrameSize - 9u)
+                return false;
+            if (huart1.gState != HAL_UART_STATE_READY)
+                return false;
+
+            // STM32H7 DMA1 (USART1_TX) cannot access DTCM RAM; keep the TX buffer in
+            // non-cacheable .RAM_D2 with 32-byte alignment.
+            alignas(32) static std::uint8_t frame[kMaxFrameSize] __attribute__((section(".RAM_D2")));
             static std::uint8_t seq = 0;
 
             const std::uint16_t data_length = static_cast<std::uint16_t>(len);
@@ -139,10 +147,6 @@ namespace referee_ui
             frame[8 + len] = static_cast<std::uint8_t>((crc >> 8) & 0xFFu);
 
             const std::uint16_t total = static_cast<std::uint16_t>(9 + len);
-            // 非阻塞发送：上一帧还没发完就丢掉这一帧（UI 是 10 Hz 刷新，丢帧无影响）。
-            // 绝不能在这里阻塞，否则会拖慢调用它的任务。
-            if (huart1.gState != HAL_UART_STATE_READY)
-                return false;
             return HAL_UART_Transmit_DMA(&huart1, frame, total) == HAL_OK;
         }
     }

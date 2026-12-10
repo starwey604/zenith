@@ -1,4 +1,4 @@
-﻿add_subdirectory(bmi088)
+add_subdirectory(bmi088)
 add_subdirectory(buzzer)
 add_subdirectory(chassis)
 add_subdirectory(flash)
