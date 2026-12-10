@@ -161,6 +161,9 @@ namespace motor
         float m_kp_max{J4310Model::KP_MAX};
         float m_kd_min{J4310Model::KD_MIN};
         float m_kd_max{J4310Model::KD_MAX};
+
+        mutable std::atomic<uint8_t> m_pending_reg_ack_op{0};
+        mutable std::atomic<uint8_t> m_pending_reg_ack_addr{0};
     };
 
     constexpr float DmMotor::uint_to_float(const int x_int, const int bits,

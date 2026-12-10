@@ -135,7 +135,13 @@ bool DmMotor::switchControlMode(const DmMode mode) const
     data[3] = 0x0A;
     data[4] = static_cast<uint8_t>(mode);
 
-    return sendStdFrame(0x7FFU, data, 8);
+    m_pending_reg_ack_addr.store(0x0AU, std::memory_order_relaxed);
+    m_pending_reg_ack_op.store(0x55U, std::memory_order_release);
+    const bool ok = sendStdFrame(0x7FFU, data, 8);
+    if (!ok) {
+        m_pending_reg_ack_op.store(0U, std::memory_order_release);
+    }
+    return ok;
 }
 
 bool DmMotor::setSpeedRadPerSec(const float speed_rad_s) {
@@ -145,6 +151,21 @@ bool DmMotor::setSpeedRadPerSec(const float speed_rad_s) {
 
 ITCM_FUNC void DmMotor::onCanRx(const uint8_t* data, uint32_t len) {
     if (data == nullptr || len < 8U) return;
+
+    // Ignore register write/read ACK frames returned on Master ID so they do not
+    // corrupt feedback position/velocity/torque/status.
+    const uint8_t pending_op = m_pending_reg_ack_op.load(std::memory_order_acquire);
+    if (pending_op != 0U) {
+        const uint16_t can = txStdId() & 0xFFFFU;
+        const uint8_t pending_addr = m_pending_reg_ack_addr.load(std::memory_order_relaxed);
+        if (data[0] == static_cast<uint8_t>(can & 0xFFU) &&
+            data[1] == static_cast<uint8_t>((can >> 8) & 0xFFU) &&
+            data[2] == pending_op &&
+            data[3] == pending_addr) {
+            m_pending_reg_ack_op.store(0U, std::memory_order_release);
+            return;
+        }
+    }
 
     const auto pos_raw = static_cast<uint16_t>((data[1] << 8) | data[2]);
     const auto vel_raw = static_cast<uint16_t>((data[3] << 4) | (data[4] >> 4));

@@ -18,6 +18,7 @@ option(BUILD_SHARED_LIBS "Build shared libraries" OFF)
 option(BUILD_CLOUD_CLIENT "Build the Ruckig cloud client" OFF)
 option(BUILD_TESTS "Build third-party tests" OFF)
 option(BUILD_EXAMPLES "Build third-party examples" OFF)
+option(ZENITH_DEBUG_USART1 "Route firmware logs and WindShell to USART1 (P10)" OFF)
 
 add_executable(${CMAKE_PROJECT_NAME})
 add_subdirectory(cmake/stm32cubemx)

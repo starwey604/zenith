@@ -1,5 +1,6 @@
 #include "shell_task.hpp"
 
+#include "arm_task.hpp"
 #include "cmd_queue.hpp"
 #include "cmsis_os2.h"
 #include "fdcan.h"
@@ -12,6 +13,7 @@
 #include "usart.h"
 
 #include <cinttypes>
+#include <cmath>
 #include <cstring>
 #include <windshell.hpp>
 
@@ -214,9 +216,11 @@ namespace
             const auto d = motor::MotorBase::snapshotCanBusDiag(bus);
             log_inf("FDCAN%u registered=%" PRIu32 " tx_ok=%" PRIu32 " tx_fail=%" PRIu32
                     " rx_irq=%" PRIu32 " rx_msg=%" PRIu32 " rx_unknown=%" PRIu32
-                    " lec=%" PRIu32 " bus_off=%" PRIu32 " tec=%" PRIu32 " rec=%" PRIu32,
+                    " rx_lost=%" PRIu32 " lec=%" PRIu32 " bus_off=%" PRIu32
+                    " tec=%" PRIu32 " rec=%" PRIu32,
                     ++number, motor::MotorBase::registeredCount(bus), d.tx_ok, d.tx_fail,
-                    d.rx_irq, d.rx_msg, d.rx_unknown, d.lec, d.bus_off, d.tx_error_cnt, d.rx_error_cnt);
+                    d.rx_irq, d.rx_msg, d.rx_unknown, d.rx_fifo0_lost_evt, d.lec, d.bus_off,
+                    d.tx_error_cnt, d.rx_error_cnt);
         }
     }
 
@@ -226,11 +230,186 @@ namespace
                 power::is24v1Enabled(), power::is24v2Enabled(), power::is5vEnabled());
     }
 
+    void cmd_arm_status()
+    {
+        const auto t = arm::getTelemetry();
+        const auto s = state::get<ArmState>();
+        log_inf("[Arm] online=%d enabled=%d switching=%d mode=%s fault=%s",
+                t.online ? 1 : 0, t.enabled ? 1 : 0, t.mode_switching ? 1 : 0,
+                arm::modeStr(t.control_mode), arm::faultStr(t.fault));
+        log_inf("[Arm] pos=%.4f rad  vel=%.4f rad/s  tor=%.4f N*m  dm_status=0x%X (%s)",
+                t.position_rad, t.speed_rad_s, t.torque_nm,
+                static_cast<unsigned>(t.raw_status), arm::dmStatusStr(t.raw_status));
+        log_inf("[Arm] target: p=%.3f v=%.3f kp=%.2f kd=%.2f t_ff=%.3f  limit=[%.2f, %.2f]",
+                t.target_pos_rad, t.target_vel_rad_s, t.target_kp, t.target_kd, t.target_torque_nm,
+                t.soft_min_rad, t.soft_max_rad);
+        log_inf("[Arm] rx=%" PRIu32 " loop=%" PRIu32 " ArmState0=(p=%.4f v=%.4f st=0x%X mask=0x%X)",
+                t.rx_count, t.loop_count, s.position_rad[0], s.speed_rad_s[0],
+                static_cast<unsigned>(s.status[0]), static_cast<unsigned>(s.online_mask));
+    }
+
+    void cmd_arm_enable()
+    {
+        const auto t = arm::getTelemetry();
+        if (!t.online)
+        {
+            log_err("[Arm] Motor offline; cannot enable");
+            return;
+        }
+        if (t.position_rad < t.soft_min_rad || t.position_rad > t.soft_max_rad)
+        {
+            log_err("[Arm] Position %.3f rad outside soft limit [%.3f, %.3f]; move inside or adjust limit first",
+                    t.position_rad, t.soft_min_rad, t.soft_max_rad);
+            return;
+        }
+        arm::SingleJointCommand cmd{};
+        cmd.kind = arm::CommandKind::Enable;
+        arm::submitCommand(cmd);
+        log_inf("[Arm] Enable requested (zero-torque MIT hold)");
+    }
+
+    void cmd_arm_disable()
+    {
+        arm::SingleJointCommand cmd{};
+        cmd.kind = arm::CommandKind::Disable;
+        arm::submitCommand(cmd);
+        log_inf("[Arm] Disabled");
+    }
+
+    void cmd_arm_clear()
+    {
+        arm::SingleJointCommand cmd{};
+        cmd.kind = arm::CommandKind::ClearError;
+        arm::submitCommand(cmd);
+        log_inf("[Arm] Clear error requested (motor stays disabled)");
+    }
+
+    void cmd_arm_zero()
+    {
+        const auto t = arm::getTelemetry();
+        if (t.enabled || t.mode_switching)
+        {
+            log_err("[Arm] Disable motor first before setting zero");
+            return;
+        }
+        if (!t.online)
+        {
+            log_err("[Arm] Motor offline; cannot set zero");
+            return;
+        }
+        arm::SingleJointCommand cmd{};
+        cmd.kind = arm::CommandKind::SetZero;
+        arm::submitCommand(cmd);
+        log_inf("[Arm] Zero point calibration command sent");
+    }
+
+    void cmd_arm_limit(float min_rad, float max_rad)
+    {
+        if (!std::isfinite(min_rad) || !std::isfinite(max_rad) || min_rad >= max_rad ||
+            min_rad < -arm::SafetyLimits::kHardPosBound ||
+            max_rad > arm::SafetyLimits::kHardPosBound)
+        {
+            log_err("[Arm] Invalid soft limit; require -%.1f <= min < max <= %.1f rad",
+                    arm::SafetyLimits::kHardPosBound, arm::SafetyLimits::kHardPosBound);
+            return;
+        }
+        arm::SingleJointCommand cmd{};
+        cmd.kind = arm::CommandKind::SetSoftLimit;
+        cmd.soft_min_rad = min_rad;
+        cmd.soft_max_rad = max_rad;
+        arm::submitCommand(cmd);
+        log_inf("[Arm] Soft limit set to [%.3f, %.3f] rad", min_rad, max_rad);
+    }
+
+    void cmd_arm_posvel(float pos_rad, float vel_rad_s)
+    {
+        const auto t = arm::getTelemetry();
+        if (!t.enabled && !t.mode_switching)
+        {
+            log_err("[Arm] Motor disabled; run arm_enable first");
+            return;
+        }
+        const bool valid = std::isfinite(pos_rad) && std::isfinite(vel_rad_s) &&
+                           pos_rad >= t.soft_min_rad && pos_rad <= t.soft_max_rad &&
+                           vel_rad_s > 0.0f && vel_rad_s <= arm::SafetyLimits::kMaxPosVelSpeed;
+        arm::SingleJointCommand cmd{};
+        cmd.kind = arm::CommandKind::SetPosVel;
+        cmd.p_des = pos_rad;
+        cmd.v_des = vel_rad_s;
+        arm::submitCommand(cmd);
+        if (!valid)
+        {
+            log_err("[Arm] POS_VEL out of bounds (pos in [%.2f, %.2f], 0 < vel <= %.2f) -> safety disable",
+                    t.soft_min_rad, t.soft_max_rad, arm::SafetyLimits::kMaxPosVelSpeed);
+            return;
+        }
+        log_inf("[Arm] POS_VEL p=%.3f rad v=%.3f rad/s", pos_rad, vel_rad_s);
+    }
+
+    void cmd_arm_mit(float pos_rad, float vel_rad_s, float kp, float kd, float t_ff)
+    {
+        const auto t = arm::getTelemetry();
+        if (!t.enabled && !t.mode_switching)
+        {
+            log_err("[Arm] Motor disabled; run arm_enable first");
+            return;
+        }
+        const bool pos_ok = (kp == 0.0f)
+                                ? std::isfinite(pos_rad)
+                                : (std::isfinite(pos_rad) &&
+                                   pos_rad >= t.soft_min_rad && pos_rad <= t.soft_max_rad);
+        const bool valid = pos_ok &&
+                           std::isfinite(vel_rad_s) && std::isfinite(kp) &&
+                           std::isfinite(kd) && std::isfinite(t_ff) &&
+                           std::fabs(vel_rad_s) <= arm::SafetyLimits::kMaxMitVel &&
+                           kp >= 0.0f && kp <= arm::SafetyLimits::kMaxMitKp &&
+                           kd >= 0.0f && kd <= arm::SafetyLimits::kMaxMitKd &&
+                           std::fabs(t_ff) <= arm::SafetyLimits::kMaxMitTorque;
+        arm::SingleJointCommand cmd{};
+        cmd.kind = arm::CommandKind::SetMit;
+        cmd.p_des = pos_rad;
+        cmd.v_des = vel_rad_s;
+        cmd.kp = kp;
+        cmd.kd = kd;
+        cmd.t_ff = t_ff;
+        arm::submitCommand(cmd);
+        if (!valid)
+        {
+            log_err("[Arm] MIT out of bounds (pos in [%.2f, %.2f], |v|<=%.1f, kp<=%.1f, kd<=%.1f, |t|<=%.1f) -> safety disable",
+                    t.soft_min_rad, t.soft_max_rad, arm::SafetyLimits::kMaxMitVel,
+                    arm::SafetyLimits::kMaxMitKp, arm::SafetyLimits::kMaxMitKd,
+                    arm::SafetyLimits::kMaxMitTorque);
+            return;
+        }
+        log_inf("[Arm] MIT p=%.3f v=%.3f kp=%.2f kd=%.2f t_ff=%.3f",
+                pos_rad, vel_rad_s, kp, kd, t_ff);
+    }
+
+    void cmd_arm_damp(float kd)
+    {
+        cmd_arm_mit(0.0f, 0.0f, 0.0f, kd, 0.0f);
+    }
+
+    void cmd_arm_torque(float t_ff)
+    {
+        cmd_arm_mit(0.0f, 0.0f, 0.0f, 0.0f, t_ff);
+    }
+
     constexpr windshell::Command CMD_TABLE[] = {
         windshell::make_command<cmd_sys_info>("info", "info"),
         windshell::make_command<cmd_imu>("imu", "imu"),
         windshell::make_command<cmd_can_diag>("can_diag", "can_diag"),
         windshell::make_command<cmd_power_status>("power_status", "power_status"),
+        windshell::make_command<cmd_arm_status>("arm_status", "arm_status"),
+        windshell::make_command<cmd_arm_enable>("arm_enable", "arm_enable"),
+        windshell::make_command<cmd_arm_disable>("arm_disable", "arm_disable"),
+        windshell::make_command<cmd_arm_clear>("arm_clear", "arm_clear"),
+        windshell::make_command<cmd_arm_zero>("arm_zero", "arm_zero (disabled only)"),
+        windshell::make_command<cmd_arm_limit>("arm_limit", "arm_limit <min_rad> <max_rad>"),
+        windshell::make_command<cmd_arm_posvel>("arm_posvel", "arm_posvel <pos_rad> <vel_rad_s>"),
+        windshell::make_command<cmd_arm_mit>("arm_mit", "arm_mit <pos> <vel> <kp> <kd> <t_ff>"),
+        windshell::make_command<cmd_arm_damp>("arm_damp", "arm_damp <kd>"),
+        windshell::make_command<cmd_arm_torque>("arm_torque", "arm_torque <t_ff_nm>"),
         windshell::make_command<cmd_send_buzzer>("buzzer", "buzzer <tone> <times> <duration_ms>"),
         windshell::make_command<cmd_flash_test>("flash_test", "flash_test (erases sector 0x007FE000)"),
         windshell::make_command<cmd_kv_set>("kv_set", "kv_set <key> <value>"),
@@ -256,10 +435,11 @@ namespace
 
 extern "C" void StartShellTask(void*)
 {
+    auto& uart = ZENITH_DEBUG_UART;
     g_rb.reset();
-    if (HAL_UART_Receive_DMA(&huart10, g_rb.data(), g_rb.size()) != HAL_OK)
+    if (HAL_UART_Receive_DMA(&uart, g_rb.data(), g_rb.size()) != HAL_OK)
     {
-        log_err("WindShell: UART10 RX DMA init failed");
+        log_err("WindShell: UART RX DMA init failed");
         osThreadExit();
     }
 
@@ -267,12 +447,12 @@ extern "C" void StartShellTask(void*)
     shell.show_prompt();
     for (;;)
     {
-        const auto ndtr = __HAL_DMA_GET_COUNTER(huart10.hdmarx);
+        const auto ndtr = __HAL_DMA_GET_COUNTER(uart.hdmarx);
         batch.size = 0;
         const auto result = g_rb.sync_and_feed(batch, ndtr);
         if (result.status == windshell::DmaSyncStatus::invalid_ndtr)
         {
-            log_err("WindShell: invalid UART10 RX DMA count");
+            log_err("WindShell: invalid UART RX DMA count");
             osThreadExit();
         }
         shell.feed(std::string_view(batch.data, result.bytes_fed));

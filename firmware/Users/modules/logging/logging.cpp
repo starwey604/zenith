@@ -14,7 +14,7 @@
 
 namespace
 {
-    UART_HandleTypeDef* g_huart = &huart10;
+    UART_HandleTypeDef* const g_huart = &ZENITH_DEBUG_UART;
 
     constexpr size_t LOG_BUF_SIZE = 256;
     char g_log_buf[LOG_BUF_SIZE];
