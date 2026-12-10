@@ -84,7 +84,7 @@ const osThreadAttr_t shellTask_attributes = {
 osThreadId_t buzzerTaskHandle;
 const osThreadAttr_t buzzerTask_attributes = {
   .name = "buzzerTask",
-  .stack_size = 128 * 4,
+  .stack_size = 512 * 4,
   .priority = (osPriority_t) osPriorityLow,
 };
 /* Definitions for heaterTask */
@@ -119,7 +119,7 @@ const osThreadAttr_t chassisTask_attributes = {
 osThreadId_t remoteTaskHandle;
 const osThreadAttr_t remoteTask_attributes = {
   .name = "remoteTask",
-  .stack_size = 512 * 4,
+  .stack_size = 3072 * 4,
   .priority = (osPriority_t) osPriorityAboveNormal,
 };
 /* Definitions for buzzerQueue */
@@ -155,6 +155,7 @@ void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 /* Hook prototypes */
 void configureTimerForRunTimeStats(void);
 unsigned long getRunTimeCounterValue(void);
+void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName);
 
 /* USER CODE BEGIN 1 */
 /* Functions needed when configGENERATE_RUN_TIME_STATS is on */
@@ -170,6 +171,21 @@ unsigned long getRunTimeCounterValue(void)
     return (unsigned long)DWT->CYCCNT;
 }
 /* USER CODE END 1 */
+
+/* USER CODE BEGIN 4 */
+void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
+{
+    /* 栈已溢出：不调用任何格式化日志（防二次 HardFault）。 */
+    /* 只做三件事：关中断、点亮红 LED（如可用）、死循环抓现场。 */
+    (void)xTask;
+    (void)pcTaskName;
+    __disable_irq();
+    for (;;)
+    {
+        /* 停在这里，方便调试器抓现场 */
+    }
+}
+/* USER CODE END 4 */
 
 /**
   * @brief  FreeRTOS initialization
@@ -236,7 +252,14 @@ void MX_FREERTOS_Init(void) {
   remoteTaskHandle = osThreadNew(StartRemoteTask, NULL, &remoteTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
-  /* add threads, ... */
+  /* osThreadNew returns NULL silently when the heap is exhausted,
+     so check the handles explicitly to avoid tasks vanishing unnoticed. */
+  if (buzzerTaskHandle == NULL)
+    log_err("[freertos] buzzerTask creation FAILED (heap exhausted?)");
+  if (remoteTaskHandle == NULL)
+    log_err("[freertos] remoteTask creation FAILED (heap exhausted?)");
+  if (chassisTaskHandle == NULL)
+    log_err("[freertos] chassisTask creation FAILED (heap exhausted?)");
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */

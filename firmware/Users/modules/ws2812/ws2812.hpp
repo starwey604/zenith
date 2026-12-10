@@ -18,7 +18,7 @@ extern "C" {
 void ws2812_init(void);
 
 /**
- * @brief 设置板载 WS2812 颜色（不立即发送）。
+ * @brief 设置挂载 WS2812 颜色（不立即发送）。
  * @param r 红色 (0-255)
  * @param g 绿色 (0-255)
  * @param b 蓝色 (0-255)
