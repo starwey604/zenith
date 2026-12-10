@@ -1,6 +1,7 @@
 #include "shell_task.hpp"
 
 #include "arm_task.hpp"
+#include "casadi_zenith_arm.h"
 #include "cmd_queue.hpp"
 #include "cmsis_os2.h"
 #include "fdcan.h"
@@ -395,6 +396,53 @@ namespace
         cmd_arm_mit(0.0f, 0.0f, 0.0f, 0.0f, t_ff);
     }
 
+    void cmd_arm_grav_bench()
+    {
+        // Enable DWT cycle counter for sub-microsecond timing on STM32H7.
+        CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+        DWT->CYCCNT = 0U;
+        DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
+        const float g_nom[3] = {0.0f, 0.0f, -9.80665f};
+        const float q_zero[ZENITH_ARM_NQ] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        const float q_reach[ZENITH_ARM_NQ] = {0.0f, 0.2f, 2.8f, 0.0f, 1.57f, 0.0f};
+        float tau_zero[ZENITH_ARM_NTAU]{};
+        float tau_reach[ZENITH_ARM_NTAU]{};
+
+        // Measure single-call latency (cold/single) and 1000-call steady average.
+        const uint32_t t0 = DWT->CYCCNT;
+        (void)compute_gravity_easy(q_zero, g_nom, tau_zero);
+        const uint32_t single_cycles = DWT->CYCCNT - t0;
+
+        (void)compute_gravity_easy(q_reach, g_nom, tau_reach);
+
+        constexpr uint32_t kIters = 1000U;
+        volatile float sink = 0.0f;
+        float q_iter[ZENITH_ARM_NQ] = {0.4f, 0.7f, 1.6f, 0.3f, 1.1f, -0.5f};
+        float tau_iter[ZENITH_ARM_NTAU]{};
+        const uint32_t t_start = DWT->CYCCNT;
+        for (uint32_t i = 0; i < kIters; ++i)
+        {
+            q_iter[1] = 0.7f + 0.0005f * static_cast<float>(i);
+            (void)compute_gravity_easy(q_iter, g_nom, tau_iter);
+            sink += tau_iter[1];
+        }
+        const uint32_t batch_cycles = DWT->CYCCNT - t_start;
+        (void)sink;
+
+        const float cpu_mhz = static_cast<float>(SystemCoreClock) * 1e-6f;
+        const float single_us = static_cast<float>(single_cycles) / cpu_mhz;
+        const float avg_cycles = static_cast<float>(batch_cycles) / static_cast<float>(kIters);
+        const float avg_us = avg_cycles / cpu_mhz;
+
+        log_inf("[GravBench] SYSCLK=%.1f MHz  single=%" PRIu32 " cyc (%.2f us)  avg1000=%.1f cyc (%.2f us)",
+                cpu_mhz, single_cycles, single_us, avg_cycles, avg_us);
+        log_inf("[GravBench] zero  tau=[%.4f, %.4f, %.4f, %.4f, %.4f, %.4f] N*m",
+                tau_zero[0], tau_zero[1], tau_zero[2], tau_zero[3], tau_zero[4], tau_zero[5]);
+        log_inf("[GravBench] reach tau=[%.4f, %.4f, %.4f, %.4f, %.4f, %.4f] N*m",
+                tau_reach[0], tau_reach[1], tau_reach[2], tau_reach[3], tau_reach[4], tau_reach[5]);
+    }
+
     constexpr windshell::Command CMD_TABLE[] = {
         windshell::make_command<cmd_sys_info>("info", "info"),
         windshell::make_command<cmd_imu>("imu", "imu"),
@@ -410,6 +458,7 @@ namespace
         windshell::make_command<cmd_arm_mit>("arm_mit", "arm_mit <pos> <vel> <kp> <kd> <t_ff>"),
         windshell::make_command<cmd_arm_damp>("arm_damp", "arm_damp <kd>"),
         windshell::make_command<cmd_arm_torque>("arm_torque", "arm_torque <t_ff_nm>"),
+        windshell::make_command<cmd_arm_grav_bench>("arm_grav_bench", "arm_grav_bench (DWT gravity timing)"),
         windshell::make_command<cmd_send_buzzer>("buzzer", "buzzer <tone> <times> <duration_ms>"),
         windshell::make_command<cmd_flash_test>("flash_test", "flash_test (erases sector 0x007FE000)"),
         windshell::make_command<cmd_kv_set>("kv_set", "kv_set <key> <value>"),
