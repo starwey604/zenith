@@ -15,6 +15,7 @@
 #include "logging.h"
 #include "state.hpp"
 #include <array>
+#include <cmath>
 #include <cstdio>
 
 extern "C" void StartChassisTask(void*)
@@ -71,7 +72,21 @@ extern "C" void StartChassisTask(void*)
     std::uint32_t next_log_ms = 0;
     bool estop_logged = false;
 
-    const auto frame_sync = [] { osDelay(chassis_def::kPeriodMs); };
+    // 固定节拍：按绝对 tick 累加防漂移，落后一拍重新对齐、不追赶（追赶会打乱 dt）
+    std::uint32_t next_tick = osKernelGetTickCount() + chassis_def::kPeriodTicks;
+    const auto frame_sync = [&next_tick]
+    {
+        next_tick += chassis_def::kPeriodTicks;
+        if (static_cast<std::int32_t>(osKernelGetTickCount() - next_tick) > 0)
+            next_tick = osKernelGetTickCount() + chassis_def::kPeriodTicks;
+        osDelayUntil(next_tick);
+    };
+
+    // 验收用观测：1 s 窗口统计反馈频率，DWT 统计控制周期
+    std::uint32_t                rx_hz_window_ms = osKernelGetTickCount();
+    std::array<std::uint32_t, 4> rx_count_prev{};
+    std::array<std::uint16_t, 4> feedback_hz{};
+    float dt_ms_avg = static_cast<float>(chassis_def::kPeriodMs);
 
     // =========================================================================
     for (;;)
@@ -88,11 +103,32 @@ extern "C" void StartChassisTask(void*)
             snapshot.speed_rad_s[i]    = fb.speed_rad_s;
             snapshot.current_a[i]      = fb.current_a;
             snapshot.position_rad[i]   = fb.position_rad;
+            snapshot.rx_count[i]       = fb.rx_count;
             snapshot.temperature_c[i]  = ext.temperature_c;
             snapshot.error_code[i]     = static_cast<uint8_t>(ext.error);
             if (wheels[i].isOnline())
                 snapshot.online_mask |= 1U << i;
         }
+
+        // 每轮实测反馈频率（1 s 窗口）
+        const std::uint32_t rx_window_elapsed = now_ms - rx_hz_window_ms;
+        if (rx_window_elapsed >= 1000U)
+        {
+            for (std::size_t i = 0; i < std::size(wheels); ++i)
+            {
+                const std::uint32_t rx = snapshot.rx_count[i];
+                feedback_hz[i] = static_cast<std::uint16_t>(
+                    (rx - rx_count_prev[i]) * 1000U / rx_window_elapsed);
+                rx_count_prev[i] = rx;
+            }
+            rx_hz_window_ms = now_ms;
+        }
+        snapshot.feedback_hz = feedback_hz;
+
+        // 控制周期实测（一阶低通，α=0.05）
+        dt_ms_avg        += 0.05f * (dt_s * 1000.0f - dt_ms_avg);
+        snapshot.dt_ms    = dt_ms_avg;
+        snapshot.loop_hz  = static_cast<std::uint16_t>(1000.0f / dt_ms_avg);
 
         // ---- Shell PID / limits / yaw 配置命令 -----------------------------
         chassis_cmd::Gains gains{};
@@ -229,7 +265,11 @@ extern "C" void StartChassisTask(void*)
             if (drive_all)
             {
                 wheel.enable();
-                wheel.setSpeedRadPerSec(speedWithDeadband(wheel_targets[i]));
+                const float cmd = speedWithDeadband(wheel_targets[i]);
+                // 目标为 0 时清积分，避免残余积分先冲过头再反向补（停不稳）
+                if (chassis_def::kResetIntegralOnZeroTarget && cmd == 0.0f)
+                    wheel.resetControl();
+                wheel.setSpeedRadPerSec(cmd);
                 wheel.updateControl(dt_s);
                 continue;
             }
@@ -293,6 +333,8 @@ extern "C" void StartChassisTask(void*)
             cmd_state.yaw_current  = remote_state.yaw_current_dbg;
             cmd_state.yaw_error    = remote_state.yaw_error_dbg;
             cmd_state.yaw_comp     = remote_state.yaw_comp_dbg;
+            cmd_state.spin_omega   = chassis_remote::spinOmegaDebug();
+            cmd_state.spin_cap     = chassis_remote::spinCapDebug();
             cmd_state.timestamp_ms = static_cast<std::uint32_t>(HAL_GetTick());
             state::write(cmd_state);
         }

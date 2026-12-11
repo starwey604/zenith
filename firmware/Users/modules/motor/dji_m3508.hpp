@@ -69,6 +69,9 @@ public:
 
     void updateControl(float dt_s);
 
+    // 清速度环/电流环内部状态（积分、上次误差），用于目标为 0 时防残余蠕动
+    void resetControl();
+
     static bool flushGroup(FDCAN_HandleTypeDef* handle, uint32_t tx_std_id);
     static bool flushBus(FDCAN_HandleTypeDef* handle);
 

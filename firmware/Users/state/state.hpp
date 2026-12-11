@@ -75,6 +75,12 @@ struct ChassisState
     uint8_t online_mask;
     uint32_t timestamp_ms; // Publication time, not the last feedback time.
 
+    // 验收观测：累计反馈帧数、1 s 窗口实测反馈频率、DWT 实测控制周期
+    std::array<uint32_t, 4> rx_count;
+    std::array<uint16_t, 4> feedback_hz;
+    float dt_ms;
+    uint16_t loop_hz;
+
     // Fault monitoring (C6). fault_flags is a bit mask of what is wrong right
     // now, fault_wheels marks which ESC IDs are involved, and fault_active says
     // the task is in FAULT_SAFE (all four wheels forced to zero output).
@@ -154,6 +160,10 @@ struct ChassisCommandState
     float yaw_current;    // 当前航向 (rad)
     float yaw_error;      // wrap_to_pi(target - current) (rad)
     float yaw_comp;       // 本周期叠加的补偿角速度 (rad/s)
+
+    // 小陀螺：实际自转角速度与轮速预算上限（打杆时 omega 会被 cap 压低）
+    float spin_omega;
+    float spin_cap;
 };
 static_assert(std::is_trivially_copyable_v<ChassisCommandState>);
 
