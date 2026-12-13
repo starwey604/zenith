@@ -54,7 +54,8 @@ namespace chassis_def
     // Full-stick translation speed (m/s) and yaw rate (rad/s) while the remote is
     // in a driving position. Keep these low until the wheel directions have been
     // verified on the bench.
-    constexpr float kRemoteMaxLinearMps = 1.0f;
+    // 平移满杆速度（m/s）。1.0 在整车负载下偏软，提到 1.4
+    constexpr float kRemoteMaxLinearMps = 1.4f;
     constexpr float kRemoteMaxYawRadS = 2.5f;
 
     // VT13/VT03 switch position that means "safe: motors off". Position 0 is the
@@ -72,9 +73,23 @@ namespace chassis_def
     // 这里给更高的上限让转向跟手感更好。
     constexpr float kKeyboardMaxYawRadS = 5.0f;
 
-    // 小陀螺模式：恒定自转角速度，以及平移降额（旋转+平移易让四轮饱和）
-    constexpr float kSpinRateRadS = 3.0f;
-    constexpr float kSpinTranslateScale = 0.6f;
+    // ---------------------------------------------------------------- 小陀螺（C5）
+    // 轮速换算：纯自转 |v_wheel| = (半轴距+半轮距)/轮半径 × ω ≈ 5.26 × ω，上限 40。
+    // 下面的 rate 是**最慢角速度**（bias 的下限，也是 const 的值）：
+    // 小陀螺最怕转慢被瞄，下限不能靠幅值往上加。
+    constexpr float kSpinRateRadS = 4.5f;
+    // 平移不再固定降额（旧值 0.6），改为按轮速预算分配
+    constexpr float kSpinTranslateScale = 1.0f;
+    // 平移打杆时：先收窄起伏 → 再降速 → 但不低于 kSpinMinRadS（生存底线）。
+    // 满杆平移 1.4 m/s 时预算上限 4.10 rad/s，被 4.5 兜住 → 逆解等比缩放约 5%。
+    constexpr float kSpinWheelBudgetRatio = 1.0f;
+    constexpr float kSpinMinRadS = 4.5f;
+    constexpr float kSpinRateSlewRadS2 = 20.0f; // 只限加速，减速立即生效
+
+    // 正弦：sine 过零会停住；bias 在 [rate, rate+amp] 起伏、不过零（默认）。
+    constexpr float kSpinSineAmpRadS = 1.0f;
+    constexpr float kSpinSineFreqHz  = 0.5f;
+    constexpr std::uint8_t kSpinWaveDefault = 2; // 0 const / 1 sine / 2 bias
 
 
     // 反馈超时：超过这个时间没有收到 C620 回帧就判定该轮掉线。
@@ -140,12 +155,28 @@ namespace chassis_def
     // IMU yaw 与底盘 vw 的符号一致性。若 VOFA+ 里确认方向相反，改 -1.0f。
     constexpr float kYawSign = 1.0f;
 
+    // ------------------------------------------------------- 位置保持（poshold）
+    // 松杆 + S 档时按里程计把车拉回参考点。参考点取**停稳之后**的位置而不是松手
+    // 瞬间的位置，否则滑行那段会被当成偏差、一路往回挪。里程计靠轮速解算，打滑会漂。
+    constexpr bool  kPosHoldDefaultOn = true;
+    constexpr std::uint32_t kPosHoldSettleMs = 250; // 停稳这么久才锁参考点
+    constexpr float kPosHoldKpXY      = 1.6f;   // 位移误差(m) -> 回位速度(m/s)
+    constexpr float kPosHoldMaxMps    = 0.20f;  // 回位速度上限
+    constexpr float kPosHoldDeadMps   = 0.005f; // 输出死区，只压噪声
+    constexpr float kPosHoldEngageM   = 0.020f; // 超过它开始回位
+    constexpr float kPosHoldStopM     = 0.008f; // 回到这么近停手（回差，防边界抖动）
+    constexpr float kPosHoldGiveUpM   = 1.5f;   // 偏离太远就放弃并重锁
+
+    // 目标为 0 时每周期清速度环积分：否则残余积分会先冲过头再反向补，停不稳
+    constexpr bool kResetIntegralOnZeroTarget = true;
+
+
     // ------------------------------------------------------------------- loops
     // Velocity loop: rad/s error -> amps. The driver library default (0.5 / 0)
-    // saturates at a couple of amps and stalls in gearbox friction; 1.2 / 0.15
-    // is the value that was measured to track 2 rad/s on the bench wheel.
-    constexpr float kSpeedKp = 1.20f;
-    constexpr float kSpeedKi = 0.15f;
+    // saturates at a couple of amps and stalls in gearbox friction.
+    // 整车负载下 1.2/0.15 偏软，提到 1.6/0.20；在线可调 speed_pid 0 <kp> <ki> <kd>
+    constexpr float kSpeedKp = 1.60f;
+    constexpr float kSpeedKi = 0.20f;
     constexpr float kSpeedKd = 0.00f;
     constexpr float kSpeedMaxOutputA = 10.0f;    // output current ceiling
     constexpr float kSpeedIntegralLimit = 5.0f;  // anti-windup clamp
@@ -165,12 +196,15 @@ namespace chassis_def
     constexpr float kCurrentIntegralLimit = 5.0f;
 
     // ------------------------------------------------------------- task timing
-    // Control period in milliseconds. 1 kHz matches the C620 feedback rate.
-    constexpr std::uint32_t kPeriodMs = 1;
-    constexpr float kPeriodS = 0.001f;
+    // 控制周期必须等于 C620 反馈周期（SC0：500 Hz / 2 ms）。两个方向都有约束：
+    //   更慢 → 满速 2 ms 转 0.31 圈、5 ms 转 0.77 圈，trackAngle() 半圈展开会丢圈；
+    //   更快 → 同一反馈样本用两次而 dt 按控制周期给，等效 Ki 翻倍。
+    constexpr std::uint32_t kPeriodTicks = 2; // FreeRTOS tick = 1 ms
+    constexpr std::uint32_t kPeriodMs    = kPeriodTicks;
+    constexpr float         kPeriodS     = static_cast<float>(kPeriodMs) * 0.001f;
+    constexpr float         kControlHz   = 1000.0f / static_cast<float>(kPeriodMs);
 
-    // Measurements above this are treated as a stall (logging blocked the loop)
-    // and the nominal period is used instead.
+    // 超过它当作卡顿，改用标称周期（标称 2 ms 的 10 倍余量）
     constexpr float kMaxDtS = 0.020f;
 
     // One console line per second while a shell request is active.

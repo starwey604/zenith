@@ -33,6 +33,10 @@ struct State
     float wheel_hold_angle[4]  = {};
     // 位置保持 + 里程计
     bool  pos_hold_active = false;
+    // 回位进行中（带回差）
+    bool  pos_hold_correcting = false;
+    // 停稳计时起点（0 = 未计时），到时才锁参考点
+    std::uint32_t pos_hold_arm_ms = 0;
     float pos_hold_x      = 0.0f;
     float pos_hold_y      = 0.0f;
     float odo_x           = 0.0f;
@@ -72,5 +76,9 @@ bool step(State& s,
           std::uint32_t  now_ms,
           WheelSpeeds&   wheel_targets,
           bool&          drive_all);
+
+/// 小陀螺实际自转角速度与轮速预算上限（rad/s），仅供 chassis 显示
+[[nodiscard]] float spinOmegaDebug();
+[[nodiscard]] float spinCapDebug();
 
 } // namespace chassis_remote

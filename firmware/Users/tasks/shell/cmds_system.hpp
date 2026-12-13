@@ -10,6 +10,8 @@ namespace shell_system
 void cmd_sys_info();
 void cmd_imu();
 void cmd_can_diag();
+// 清零 CAN 统计后等 1 s 打印，数值即帧率（一次读出全部验收项）
+void cmd_can_rate();
 void cmd_power_status();
 void cmd_send_buzzer(int tone, int times, int duration);
 void cmd_flash_test();
