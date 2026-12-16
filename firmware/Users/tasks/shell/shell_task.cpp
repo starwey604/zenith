@@ -1,7 +1,6 @@
 #include "shell_task.hpp"
 
-#include "arm_task.hpp"
-#include "casadi_zenith_arm.h"
+#include "cmds_arm.hpp"
 #include "cmd_queue.hpp"
 #include "cmsis_os2.h"
 #include "fdcan.h"
@@ -14,7 +13,6 @@
 #include "usart.h"
 
 #include <cinttypes>
-#include <cmath>
 #include <cstring>
 #include <windshell.hpp>
 
@@ -231,223 +229,19 @@ namespace
                 power::is24v1Enabled(), power::is24v2Enabled(), power::is5vEnabled());
     }
 
-    void cmd_arm_status()
-    {
-        const auto t = arm::getTelemetry();
-        const auto s = state::get<ArmState>();
-        log_inf("[Arm] online=%d enabled=%d switching=%d mode=%s fault=%s",
-                t.online ? 1 : 0, t.enabled ? 1 : 0, t.mode_switching ? 1 : 0,
-                arm::modeStr(t.control_mode), arm::faultStr(t.fault));
-        log_inf("[Arm] pos=%.4f rad  vel=%.4f rad/s  tor=%.4f N*m  dm_status=0x%X (%s)",
-                t.position_rad, t.speed_rad_s, t.torque_nm,
-                static_cast<unsigned>(t.raw_status), arm::dmStatusStr(t.raw_status));
-        log_inf("[Arm] target: p=%.3f v=%.3f kp=%.2f kd=%.2f t_ff=%.3f  limit=[%.2f, %.2f]",
-                t.target_pos_rad, t.target_vel_rad_s, t.target_kp, t.target_kd, t.target_torque_nm,
-                t.soft_min_rad, t.soft_max_rad);
-        log_inf("[Arm] rx=%" PRIu32 " loop=%" PRIu32 " ArmState0=(p=%.4f v=%.4f st=0x%X mask=0x%X)",
-                t.rx_count, t.loop_count, s.position_rad[0], s.speed_rad_s[0],
-                static_cast<unsigned>(s.status[0]), static_cast<unsigned>(s.online_mask));
-    }
-
-    void cmd_arm_enable()
-    {
-        const auto t = arm::getTelemetry();
-        if (!t.online)
-        {
-            log_err("[Arm] Motor offline; cannot enable");
-            return;
-        }
-        if (t.position_rad < t.soft_min_rad || t.position_rad > t.soft_max_rad)
-        {
-            log_err("[Arm] Position %.3f rad outside soft limit [%.3f, %.3f]; move inside or adjust limit first",
-                    t.position_rad, t.soft_min_rad, t.soft_max_rad);
-            return;
-        }
-        arm::SingleJointCommand cmd{};
-        cmd.kind = arm::CommandKind::Enable;
-        arm::submitCommand(cmd);
-        log_inf("[Arm] Enable requested (zero-torque MIT hold)");
-    }
-
-    void cmd_arm_disable()
-    {
-        arm::SingleJointCommand cmd{};
-        cmd.kind = arm::CommandKind::Disable;
-        arm::submitCommand(cmd);
-        log_inf("[Arm] Disabled");
-    }
-
-    void cmd_arm_clear()
-    {
-        arm::SingleJointCommand cmd{};
-        cmd.kind = arm::CommandKind::ClearError;
-        arm::submitCommand(cmd);
-        log_inf("[Arm] Clear error requested (motor stays disabled)");
-    }
-
-    void cmd_arm_zero()
-    {
-        const auto t = arm::getTelemetry();
-        if (t.enabled || t.mode_switching)
-        {
-            log_err("[Arm] Disable motor first before setting zero");
-            return;
-        }
-        if (!t.online)
-        {
-            log_err("[Arm] Motor offline; cannot set zero");
-            return;
-        }
-        arm::SingleJointCommand cmd{};
-        cmd.kind = arm::CommandKind::SetZero;
-        arm::submitCommand(cmd);
-        log_inf("[Arm] Zero point calibration command sent");
-    }
-
-    void cmd_arm_limit(float min_rad, float max_rad)
-    {
-        if (!std::isfinite(min_rad) || !std::isfinite(max_rad) || min_rad >= max_rad ||
-            min_rad < -arm::SafetyLimits::kHardPosBound ||
-            max_rad > arm::SafetyLimits::kHardPosBound)
-        {
-            log_err("[Arm] Invalid soft limit; require -%.1f <= min < max <= %.1f rad",
-                    arm::SafetyLimits::kHardPosBound, arm::SafetyLimits::kHardPosBound);
-            return;
-        }
-        arm::SingleJointCommand cmd{};
-        cmd.kind = arm::CommandKind::SetSoftLimit;
-        cmd.soft_min_rad = min_rad;
-        cmd.soft_max_rad = max_rad;
-        arm::submitCommand(cmd);
-        log_inf("[Arm] Soft limit set to [%.3f, %.3f] rad", min_rad, max_rad);
-    }
-
-    void cmd_arm_posvel(float pos_rad, float vel_rad_s)
-    {
-        const auto t = arm::getTelemetry();
-        if (!t.enabled && !t.mode_switching)
-        {
-            log_err("[Arm] Motor disabled; run arm_enable first");
-            return;
-        }
-        const bool valid = std::isfinite(pos_rad) && std::isfinite(vel_rad_s) &&
-                           pos_rad >= t.soft_min_rad && pos_rad <= t.soft_max_rad &&
-                           vel_rad_s > 0.0f && vel_rad_s <= arm::SafetyLimits::kMaxPosVelSpeed;
-        arm::SingleJointCommand cmd{};
-        cmd.kind = arm::CommandKind::SetPosVel;
-        cmd.p_des = pos_rad;
-        cmd.v_des = vel_rad_s;
-        arm::submitCommand(cmd);
-        if (!valid)
-        {
-            log_err("[Arm] POS_VEL out of bounds (pos in [%.2f, %.2f], 0 < vel <= %.2f) -> safety disable",
-                    t.soft_min_rad, t.soft_max_rad, arm::SafetyLimits::kMaxPosVelSpeed);
-            return;
-        }
-        log_inf("[Arm] POS_VEL p=%.3f rad v=%.3f rad/s", pos_rad, vel_rad_s);
-    }
-
-    void cmd_arm_mit(float pos_rad, float vel_rad_s, float kp, float kd, float t_ff)
-    {
-        const auto t = arm::getTelemetry();
-        if (!t.enabled && !t.mode_switching)
-        {
-            log_err("[Arm] Motor disabled; run arm_enable first");
-            return;
-        }
-        const bool pos_ok = (kp == 0.0f)
-                                ? std::isfinite(pos_rad)
-                                : (std::isfinite(pos_rad) &&
-                                   pos_rad >= t.soft_min_rad && pos_rad <= t.soft_max_rad);
-        const bool valid = pos_ok &&
-                           std::isfinite(vel_rad_s) && std::isfinite(kp) &&
-                           std::isfinite(kd) && std::isfinite(t_ff) &&
-                           std::fabs(vel_rad_s) <= arm::SafetyLimits::kMaxMitVel &&
-                           kp >= 0.0f && kp <= arm::SafetyLimits::kMaxMitKp &&
-                           kd >= 0.0f && kd <= arm::SafetyLimits::kMaxMitKd &&
-                           std::fabs(t_ff) <= arm::SafetyLimits::kMaxMitTorque;
-        arm::SingleJointCommand cmd{};
-        cmd.kind = arm::CommandKind::SetMit;
-        cmd.p_des = pos_rad;
-        cmd.v_des = vel_rad_s;
-        cmd.kp = kp;
-        cmd.kd = kd;
-        cmd.t_ff = t_ff;
-        arm::submitCommand(cmd);
-        if (!valid)
-        {
-            log_err("[Arm] MIT out of bounds (pos in [%.2f, %.2f], |v|<=%.1f, kp<=%.1f, kd<=%.1f, |t|<=%.1f) -> safety disable",
-                    t.soft_min_rad, t.soft_max_rad, arm::SafetyLimits::kMaxMitVel,
-                    arm::SafetyLimits::kMaxMitKp, arm::SafetyLimits::kMaxMitKd,
-                    arm::SafetyLimits::kMaxMitTorque);
-            return;
-        }
-        log_inf("[Arm] MIT p=%.3f v=%.3f kp=%.2f kd=%.2f t_ff=%.3f",
-                pos_rad, vel_rad_s, kp, kd, t_ff);
-    }
-
-    void cmd_arm_damp(float kd)
-    {
-        cmd_arm_mit(0.0f, 0.0f, 0.0f, kd, 0.0f);
-    }
-
-    void cmd_arm_torque(float t_ff)
-    {
-        cmd_arm_mit(0.0f, 0.0f, 0.0f, 0.0f, t_ff);
-    }
-
-    void cmd_arm_grav_bench()
-    {
-        // Enable DWT cycle counter for sub-microsecond timing on STM32H7.
-        CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-        DWT->CYCCNT = 0U;
-        DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-
-        const float g_nom[3] = {0.0f, 0.0f, -9.80665f};
-        const float q_zero[ZENITH_ARM_NQ] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-        const float q_reach[ZENITH_ARM_NQ] = {0.0f, 0.2f, 2.8f, 0.0f, 1.57f, 0.0f};
-        float tau_zero[ZENITH_ARM_NTAU]{};
-        float tau_reach[ZENITH_ARM_NTAU]{};
-
-        // Measure single-call latency (cold/single) and 1000-call steady average.
-        const uint32_t t0 = DWT->CYCCNT;
-        (void)compute_gravity_easy(q_zero, g_nom, tau_zero);
-        const uint32_t single_cycles = DWT->CYCCNT - t0;
-
-        (void)compute_gravity_easy(q_reach, g_nom, tau_reach);
-
-        constexpr uint32_t kIters = 1000U;
-        volatile float sink = 0.0f;
-        float q_iter[ZENITH_ARM_NQ] = {0.4f, 0.7f, 1.6f, 0.3f, 1.1f, -0.5f};
-        float tau_iter[ZENITH_ARM_NTAU]{};
-        const uint32_t t_start = DWT->CYCCNT;
-        for (uint32_t i = 0; i < kIters; ++i)
-        {
-            q_iter[1] = 0.7f + 0.0005f * static_cast<float>(i);
-            (void)compute_gravity_easy(q_iter, g_nom, tau_iter);
-            sink += tau_iter[1];
-        }
-        const uint32_t batch_cycles = DWT->CYCCNT - t_start;
-        (void)sink;
-
-        const float cpu_mhz = static_cast<float>(SystemCoreClock) * 1e-6f;
-        const float single_us = static_cast<float>(single_cycles) / cpu_mhz;
-        const float avg_cycles = static_cast<float>(batch_cycles) / static_cast<float>(kIters);
-        const float avg_us = avg_cycles / cpu_mhz;
-
-        log_inf("[GravBench] SYSCLK=%.1f MHz  single=%" PRIu32 " cyc (%.2f us)  avg1000=%.1f cyc (%.2f us)",
-                cpu_mhz, single_cycles, single_us, avg_cycles, avg_us);
-        log_inf("[GravBench] zero  tau=[%.4f, %.4f, %.4f, %.4f, %.4f, %.4f] N*m",
-                tau_zero[0], tau_zero[1], tau_zero[2], tau_zero[3], tau_zero[4], tau_zero[5]);
-        log_inf("[GravBench] reach tau=[%.4f, %.4f, %.4f, %.4f, %.4f, %.4f] N*m",
-                tau_reach[0], tau_reach[1], tau_reach[2], tau_reach[3], tau_reach[4], tau_reach[5]);
-    }
+    using namespace shell_arm;
 
     constexpr windshell::Command CMD_TABLE[] = {
         windshell::make_command<cmd_sys_info>("info", "info"),
         windshell::make_command<cmd_imu>("imu", "imu"),
         windshell::make_command<cmd_can_diag>("can_diag", "can_diag"),
         windshell::make_command<cmd_power_status>("power_status", "power_status"),
+        windshell::make_command<cmd_send_buzzer>("buzzer", "buzzer <tone> <times> <duration_ms>"),
+        windshell::make_command<cmd_flash_test>("flash_test", "flash_test (erases sector 0x007FE000)"),
+        windshell::make_command<cmd_kv_set>("kv_set", "kv_set <key> <value>"),
+        windshell::make_command<cmd_kv_get>("kv_get", "kv_get <key>"),
+        windshell::make_command<cmd_kv_del>("kv_del", "kv_del <key>"),
+        // Arm commands (implemented in cmds_arm.cpp)
         windshell::make_command<cmd_arm_status>("arm_status", "arm_status"),
         windshell::make_command<cmd_arm_enable>("arm_enable", "arm_enable"),
         windshell::make_command<cmd_arm_disable>("arm_disable", "arm_disable"),
@@ -459,11 +253,12 @@ namespace
         windshell::make_command<cmd_arm_damp>("arm_damp", "arm_damp <kd>"),
         windshell::make_command<cmd_arm_torque>("arm_torque", "arm_torque <t_ff_nm>"),
         windshell::make_command<cmd_arm_grav_bench>("arm_grav_bench", "arm_grav_bench (DWT gravity timing)"),
-        windshell::make_command<cmd_send_buzzer>("buzzer", "buzzer <tone> <times> <duration_ms>"),
-        windshell::make_command<cmd_flash_test>("flash_test", "flash_test (erases sector 0x007FE000)"),
-        windshell::make_command<cmd_kv_set>("kv_set", "kv_set <key> <value>"),
-        windshell::make_command<cmd_kv_get>("kv_get", "kv_get <key>"),
-        windshell::make_command<cmd_kv_del>("kv_del", "kv_del <key>"),
+        windshell::make_command<cmd_arm_grav_cfg>("arm_grav_cfg", "arm_grav_cfg <0:single|1:casadi> <mass|jidx> <com_m> <zero_off> <dir +1|-1>"),
+        windshell::make_command<cmd_arm_grav_imu>("arm_grav_imu", "arm_grav_imu <0|1>"),
+        windshell::make_command<cmd_arm_friction>("arm_friction", "arm_friction <tc0_nm> <viscous_b>"),
+        windshell::make_command<cmd_arm_drag>("arm_drag", "arm_drag <kd> <scale>"),
+        windshell::make_command<cmd_arm_track_start>("arm_track_start", "arm_track_start <order 3|5> <kp> <kd>"),
+        windshell::make_command<cmd_arm_sim_cc>("arm_sim_cc", "arm_sim_cc <0:off|1:sine|2:step> <amp_rad> <freq_hz>"),
     };
 
     alignas(32) windshell::DmaRingBuffer<256> g_rb __attribute__((section(".RAM_D2")));
