@@ -24,9 +24,10 @@ namespace shell_arm
         log_inf("[Arm] target: p=%.3f v=%.3f kp=%.2f kd=%.2f t_ff=%.3f  limit=[%.2f, %.2f]",
                 t.target_pos_rad, t.target_vel_rad_s, t.target_kp, t.target_kd, t.target_torque_nm,
                 t.soft_min_rad, t.soft_max_rad);
-        log_inf("[Arm] grav=%s(j=%u imu=%d scale=%.2f ramp=%.2f) tau_g=%.3f wall=%.3f fric=%.3f",
+        log_inf("[Arm] grav=%s(j=%u imu=%d m=%.3f l=%.3f dir=%.0f scale=%.2f dkd=%.2f tc0=%.3f ramp=%.2f) tau_g=%.3f wall=%.3f fric=%.3f",
                 arm::gravModelStr(t.grav_model), static_cast<unsigned>(t.urdf_joint_idx),
-                t.use_imu_gravity ? 1 : 0, t.grav_scale, t.grav_ramp,
+                t.use_imu_gravity ? 1 : 0, t.grav_mass_kg, t.grav_com_m, t.grav_dir_sign,
+                t.grav_scale, t.drag_kd, t.fric_tc0, t.grav_ramp,
                 t.gravity_tau_nm, t.wall_tau_nm, t.friction_tau_nm);
         log_inf("[Arm] track: hermite=%u sim=%u cc_ok=%" PRIu32 " cc_bad=%" PRIu32 " decel=%d to=%d",
                 static_cast<unsigned>(t.hermite_order), static_cast<unsigned>(t.sim_wave),
@@ -332,5 +333,15 @@ namespace shell_arm
         arm::submitCommand(cmd);
         log_inf("[Arm] 30 Hz simulated custom-controller: wave=%d amp=%.3f rad freq=%.2f Hz",
                 wave, amp_rad, freq_hz);
+    }
+
+    void cmd_arm_save()
+    {
+        (void)arm::saveParamsToFlash();
+    }
+
+    void cmd_arm_load()
+    {
+        (void)arm::loadParamsFromFlash(false);
     }
 } // namespace shell_arm

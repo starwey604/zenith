@@ -55,12 +55,36 @@ bool configureFilter(FDCAN_HandleTypeDef* hfdcan, uint16_t first, uint16_t last)
 
 // Coalesce failures per bus. UART logging can wait for DMA or allocate its
 // mutex, so neither the control loop nor the RTOS timer service should do it.
+// Rate-limit persistent bus failures (e.g. disconnected FDCAN2 on arm bench) so
+// WindShell stays usable while first-occurrence errors are still reported immediately.
 void reportFailures(void*) {
+    constexpr uint32_t kRepeatIntervalTicks = 100U; // 100 * 100 ms = 10 s
+    uint32_t quiet_ticks[detail::bus_count]{};
+    uint32_t suppressed[detail::bus_count]{};
+    bool active[detail::bus_count]{};
     for (;;) {
         for (unsigned i = 0; i < detail::bus_count; ++i) {
             auto id = buses[i].failed_id.exchange(no_sample, std::memory_order_relaxed);
-            if (id != no_sample)
-                log_err("FDCAN%u tx fail id=0x%03lx", i + 1, static_cast<unsigned long>(id));
+            if (id != no_sample) {
+                if (!active[i]) {
+                    active[i] = true;
+                    quiet_ticks[i] = 0U;
+                    suppressed[i] = 0U;
+                    log_err("FDCAN%u tx fail id=0x%03lx", i + 1, static_cast<unsigned long>(id));
+                } else if (++quiet_ticks[i] >= kRepeatIntervalTicks) {
+                    log_err("FDCAN%u tx fail id=0x%03lx (repeated %lu)", i + 1,
+                            static_cast<unsigned long>(id),
+                            static_cast<unsigned long>(suppressed[i] + 1U));
+                    quiet_ticks[i] = 0U;
+                    suppressed[i] = 0U;
+                } else {
+                    ++suppressed[i];
+                }
+            } else {
+                active[i] = false;
+                quiet_ticks[i] = 0U;
+                suppressed[i] = 0U;
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(100));
     }

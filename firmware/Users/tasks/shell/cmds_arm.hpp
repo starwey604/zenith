@@ -19,4 +19,6 @@ namespace shell_arm
     void cmd_arm_drag(float kd, float scale);
     void cmd_arm_track_start(int order, float kp, float kd);
     void cmd_arm_sim_cc(int wave, float amp_rad, float freq_hz);
+    void cmd_arm_save();
+    void cmd_arm_load();
 } // namespace shell_arm

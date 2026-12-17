@@ -9,6 +9,7 @@
 #include "cmsis_os2.h"
 #include "dm_motor.hpp"
 #include "fdcan.h"
+#include "kvdb_service.h"
 #include "logging.h"
 #include "state.hpp"
 #include "task.h"
@@ -135,12 +136,28 @@ namespace
         (void)cmd::push(beep, 0U, 0U);
     }
 
-    // Low-priority logger task so the 250 Hz realtime arm loop never blocks on UART DMA.
+    // Low-priority logger + boot-time FlashDB parameter autoloader so the 250 Hz
+    // realtime arm loop never blocks on UART DMA or Flash mutexes.
     void alertLoggerTask(void*)
     {
         uint32_t last_seen = 0U;
+        bool autoload_done = false;
+        uint32_t autoload_wait_ticks = 0U;
         for (;;)
         {
+            if (!autoload_done)
+            {
+                if (kvdb_service_is_ready())
+                {
+                    (void)arm::loadParamsFromFlash(false);
+                    autoload_done = true;
+                }
+                else if (++autoload_wait_ticks >= 100U) // Give up after 5 s
+                {
+                    autoload_done = true;
+                }
+            }
+
             const auto alert = state::get<PendingAlert>();
             if (alert.seq != last_seen)
             {
@@ -176,7 +193,7 @@ namespace
 
     void startAlertLogger()
     {
-        static StackType_t stack[384];
+        static StackType_t stack[512];
         static StaticTask_t tcb;
         static std::atomic_flag started{};
         if (!started.test_and_set())
@@ -457,6 +474,118 @@ namespace arm
     SingleJointTelemetry getTelemetry()
     {
         return state::get<SingleJointTelemetry>();
+    }
+
+    bool saveParamsToFlash()
+    {
+        if (!kvdb_service_is_ready())
+        {
+            log_err("[Arm] FlashDB not ready; cannot save");
+            return false;
+        }
+        const auto t = getTelemetry();
+        PersistedParams p{};
+        p.magic = PersistedParams::kMagic;
+        p.version = PersistedParams::kVersion;
+        p.grav_model = static_cast<uint8_t>(t.grav_model);
+        p.urdf_joint_idx = t.urdf_joint_idx;
+        p.use_imu_gravity = t.use_imu_gravity ? 1U : 0U;
+        p.hermite_order = (t.hermite_order == 3U) ? 3U : 5U;
+        p.soft_min_rad = t.soft_min_rad;
+        p.soft_max_rad = t.soft_max_rad;
+        p.grav_mass_kg = t.grav_mass_kg;
+        p.grav_com_m = t.grav_com_m;
+        p.grav_zero_off_rad = t.grav_zero_off_rad;
+        p.grav_dir_sign = (t.grav_dir_sign < 0.0f) ? -1.0f : 1.0f;
+        p.grav_scale = t.grav_scale;
+        p.drag_kd = t.drag_kd;
+        p.fric_tc0 = t.fric_tc0;
+        p.fric_b = t.fric_b;
+        p.track_kp = t.track_kp;
+        p.track_kd = t.track_kd;
+
+        fdb_blob blob{};
+        const fdb_err_t err = fdb_kv_set_blob(
+            kvdb_service_get(), PersistedParams::kKvKey,
+            fdb_blob_make(&blob, &p, sizeof(p)));
+        if (err != FDB_NO_ERR)
+        {
+            log_err("[Arm] FlashDB save failed (err=%d)", static_cast<int>(err));
+            return false;
+        }
+        log_inf("[Arm] Saved to Flash: model=%s m=%.3f l=%.3f dir=%.0f scale=%.2f kd=%.2f tc0=%.3f lim=[%.2f,%.2f]",
+                gravModelStr(t.grav_model), p.grav_mass_kg, p.grav_com_m, p.grav_dir_sign,
+                p.grav_scale, p.drag_kd, p.fric_tc0, p.soft_min_rad, p.soft_max_rad);
+        return true;
+    }
+
+    bool loadParamsFromFlash(const bool quiet)
+    {
+        if (!kvdb_service_is_ready())
+        {
+            if (!quiet) log_wrn("[Arm] FlashDB not ready; using defaults");
+            return false;
+        }
+        PersistedParams p{};
+        fdb_blob blob{};
+        const size_t got = fdb_kv_get_blob(
+            kvdb_service_get(), PersistedParams::kKvKey,
+            fdb_blob_make(&blob, &p, sizeof(p)));
+        if (got != sizeof(p) || p.magic != PersistedParams::kMagic || p.version != PersistedParams::kVersion)
+        {
+            if (!quiet) log_inf("[Arm] No saved Flash params found; using defaults");
+            return false;
+        }
+        const bool valid =
+            (p.grav_model <= 1U) && (p.urdf_joint_idx < ZENITH_ARM_NQ) &&
+            (p.hermite_order == 3U || p.hermite_order == 5U) &&
+            isFinite(p.soft_min_rad) && isFinite(p.soft_max_rad) &&
+            p.soft_min_rad < p.soft_max_rad &&
+            p.soft_min_rad >= -SafetyLimits::kHardPosBound &&
+            p.soft_max_rad <= SafetyLimits::kHardPosBound &&
+            isFinite(p.grav_mass_kg) && p.grav_mass_kg >= 0.0f && p.grav_mass_kg <= 10.0f &&
+            isFinite(p.grav_com_m) && p.grav_com_m >= 0.0f && p.grav_com_m <= 1.0f &&
+            isFinite(p.grav_zero_off_rad) &&
+            (p.grav_dir_sign == 1.0f || p.grav_dir_sign == -1.0f) &&
+            isFinite(p.grav_scale) && p.grav_scale >= 0.0f && p.grav_scale <= SafetyLimits::kMaxGravityScale &&
+            isFinite(p.drag_kd) && p.drag_kd >= 0.0f && p.drag_kd <= SafetyLimits::kMaxMitKd &&
+            isFinite(p.fric_tc0) && p.fric_tc0 >= 0.0f && p.fric_tc0 <= SafetyLimits::kMaxFrictionTc &&
+            isFinite(p.fric_b) && p.fric_b >= 0.0f && p.fric_b <= SafetyLimits::kMaxFrictionB &&
+            isFinite(p.track_kp) && p.track_kp >= 0.0f && p.track_kp <= SafetyLimits::kMaxMitKp &&
+            isFinite(p.track_kd) && p.track_kd >= 0.0f && p.track_kd <= SafetyLimits::kMaxMitKd;
+        if (!valid)
+        {
+            if (!quiet) log_wrn("[Arm] Saved Flash params failed validation; ignoring");
+            return false;
+        }
+
+        SingleJointCommand cmd{};
+        cmd.kind = CommandKind::ApplyPersisted;
+        cmd.soft_min_rad = p.soft_min_rad;
+        cmd.soft_max_rad = p.soft_max_rad;
+        cmd.grav_model = static_cast<GravityModelKind>(p.grav_model);
+        cmd.urdf_joint_idx = p.urdf_joint_idx;
+        cmd.grav_mass_kg = p.grav_mass_kg;
+        cmd.grav_com_m = p.grav_com_m;
+        cmd.grav_zero_off_rad = p.grav_zero_off_rad;
+        cmd.grav_dir_sign = p.grav_dir_sign;
+        cmd.grav_scale = p.grav_scale;
+        cmd.kd = p.drag_kd;
+        cmd.use_imu_gravity = (p.use_imu_gravity != 0U);
+        cmd.fric_tc0 = p.fric_tc0;
+        cmd.fric_b = p.fric_b;
+        cmd.kp = p.track_kp;
+        cmd.v_des = p.track_kd; // carry track_kd cleanly
+        cmd.hermite_order = p.hermite_order;
+        submitCommand(cmd);
+
+        if (!quiet)
+        {
+            log_inf("[Arm] Loaded Flash params: model=%s m=%.3f l=%.3f dir=%.0f scale=%.2f kd=%.2f tc0=%.3f lim=[%.2f,%.2f]",
+                    gravModelStr(cmd.grav_model), p.grav_mass_kg, p.grav_com_m, p.grav_dir_sign,
+                    p.grav_scale, p.drag_kd, p.fric_tc0, p.soft_min_rad, p.soft_max_rad);
+        }
+        return true;
     }
 
     const char* modeStr(const ControlMode mode)
@@ -820,6 +949,33 @@ extern "C" void StartArmTask(void*)
                 break;
             }
 
+            case arm::CommandKind::ApplyPersisted:
+            {
+                // Apply validated Flash params without ever changing enabled/disabled state.
+                ctrl.soft_min = cmd.soft_min_rad;
+                ctrl.soft_max = cmd.soft_max_rad;
+                ctrl.syncInterpolatorLimits();
+                ctrl.grav_model = cmd.grav_model;
+                ctrl.urdf_joint_idx = cmd.urdf_joint_idx;
+                ctrl.grav_mass_kg = cmd.grav_mass_kg;
+                ctrl.grav_com_m = cmd.grav_com_m;
+                ctrl.grav_zero_off_rad = cmd.grav_zero_off_rad;
+                ctrl.grav_dir_sign = cmd.grav_dir_sign;
+                ctrl.grav_scale = cmd.grav_scale;
+                ctrl.drag_kd = cmd.kd;
+                ctrl.use_imu_gravity = cmd.use_imu_gravity;
+                FrictionConfig fc = ctrl.friction.getConfig();
+                fc.tc0 = cmd.fric_tc0;
+                fc.B = cmd.fric_b;
+                ctrl.friction.setConfig(fc);
+                ctrl.track_kp = cmd.kp;
+                ctrl.track_kd = cmd.v_des;
+                ctrl.interp.setOrder(cmd.hermite_order == 3U
+                                         ? algo::HermiteOrder::Cubic
+                                         : algo::HermiteOrder::Quintic);
+                break;
+            }
+
             case arm::CommandKind::None:
                 break;
             }
@@ -1130,6 +1286,15 @@ extern "C" void StartArmTask(void*)
         tel.soft_max_rad = ctrl.soft_max;
         tel.grav_scale = ctrl.grav_scale;
         tel.grav_ramp = ctrl.grav_ramp;
+        tel.grav_mass_kg = ctrl.grav_mass_kg;
+        tel.grav_com_m = ctrl.grav_com_m;
+        tel.grav_zero_off_rad = ctrl.grav_zero_off_rad;
+        tel.grav_dir_sign = ctrl.grav_dir_sign;
+        tel.drag_kd = ctrl.drag_kd;
+        tel.fric_tc0 = ctrl.friction.getConfig().tc0;
+        tel.fric_b = ctrl.friction.getConfig().B;
+        tel.track_kp = ctrl.track_kp;
+        tel.track_kd = ctrl.track_kd;
         tel.rx_count = fb.rx_count;
         tel.loop_count = loop_count;
         tel.cc_rx_ok = ctrl.cc_rx_ok;

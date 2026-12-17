@@ -259,6 +259,8 @@ namespace
         windshell::make_command<cmd_arm_drag>("arm_drag", "arm_drag <kd> <scale>"),
         windshell::make_command<cmd_arm_track_start>("arm_track_start", "arm_track_start <order 3|5> <kp> <kd>"),
         windshell::make_command<cmd_arm_sim_cc>("arm_sim_cc", "arm_sim_cc <0:off|1:sine|2:step> <amp_rad> <freq_hz>"),
+        windshell::make_command<cmd_arm_save>("arm_save", "arm_save (persist tuned arm params to Flash)"),
+        windshell::make_command<cmd_arm_load>("arm_load", "arm_load (reload saved arm params from Flash)"),
     };
 
     alignas(32) windshell::DmaRingBuffer<256> g_rb __attribute__((section(".RAM_D2")));

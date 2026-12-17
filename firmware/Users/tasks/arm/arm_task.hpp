@@ -68,6 +68,7 @@ namespace arm
         SetFriction = 11,
         StartCustomTrack = 12,
         ConfigSimController = 13,
+        ApplyPersisted = 14,
     };
 
     // Bench & loaded-arm safety boundaries for DM4340 (J4340Model: +/-12.5 rad, +/-10 rad/s, +/-28 N*m).
@@ -140,6 +141,15 @@ namespace arm
         float soft_max_rad;
         float grav_scale;
         float grav_ramp;
+        float grav_mass_kg;
+        float grav_com_m;
+        float grav_zero_off_rad;
+        float grav_dir_sign;
+        float drag_kd;
+        float fric_tc0;
+        float fric_b;
+        float track_kp;
+        float track_kd;
         uint32_t rx_count;
         uint32_t loop_count;
         uint32_t cc_rx_ok;
@@ -163,8 +173,38 @@ namespace arm
     };
     static_assert(std::is_trivially_copyable_v<SingleJointTelemetry>);
 
+    struct PersistedParams
+    {
+        static constexpr uint32_t kMagic = 0x41524D31U; // "ARM1"
+        static constexpr uint16_t kVersion = 1U;
+        static constexpr const char* kKvKey = "arm_j0_cfg";
+
+        uint32_t magic{kMagic};
+        uint16_t version{kVersion};
+        uint8_t grav_model{static_cast<uint8_t>(GravityModelKind::SinglePendulum)};
+        uint8_t urdf_joint_idx{1U};
+        uint8_t use_imu_gravity{0U};
+        uint8_t hermite_order{5U};
+        uint16_t reserved{0U};
+        float soft_min_rad{SafetyLimits::kDefaultSoftPosMin};
+        float soft_max_rad{SafetyLimits::kDefaultSoftPosMax};
+        float grav_mass_kg{0.0f};
+        float grav_com_m{0.20f};
+        float grav_zero_off_rad{0.0f};
+        float grav_dir_sign{1.0f};
+        float grav_scale{1.0f};
+        float drag_kd{0.3f};
+        float fric_tc0{0.0f};
+        float fric_b{0.0f};
+        float track_kp{8.0f};
+        float track_kd{0.6f};
+    };
+    static_assert(std::is_trivially_copyable_v<PersistedParams>);
+
     void submitCommand(const SingleJointCommand& cmd);
     SingleJointTelemetry getTelemetry();
+    bool saveParamsToFlash();
+    bool loadParamsFromFlash(bool quiet = false);
 
     const char* modeStr(ControlMode mode);
     const char* alertStr(AlertCode alert);
