@@ -107,7 +107,7 @@ int ws2812_update(void)
 
     uint8_t *p = ws2812_tx_buf;
 
-    // WS2812B 数据顺序为 GRB（先发送绿色，再红色，最后蓝色）
+    // WS2812B 数据顺序为 GRB（先发绿色，再红色，最后蓝色）
     ws2812_encode_byte(color_g, p); p += 8;
     ws2812_encode_byte(color_r, p); p += 8;
     ws2812_encode_byte(color_b, p); p += 8;
@@ -137,3 +137,4 @@ int ws2812_is_busy(void)
 {
     return (HAL_SPI_GetState(&hspi6) != HAL_SPI_STATE_READY) ? 1 : 0;
 }
+

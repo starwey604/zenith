@@ -21,6 +21,8 @@ option(BUILD_EXAMPLES "Build third-party examples" OFF)
 option(ZENITH_DEBUG_USART1 "Route firmware logs and WindShell to USART1 (P10)" OFF)
 
 add_executable(${CMAKE_PROJECT_NAME})
+option(ZENITH_ENABLE_VOFA "Build VOFA+ telemetry task" OFF)
+
 add_subdirectory(cmake/stm32cubemx)
 add_subdirectory(Users)
 
@@ -38,6 +40,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
         zenith_ins_task
         zenith_heater_task
         zenith_shell_task
-        # zenith_vofa_task
+        zenith_stubs
+        $<$<BOOL:${ZENITH_ENABLE_VOFA}>:zenith_vofa_task>
         -Wl,--no-whole-archive
 )
