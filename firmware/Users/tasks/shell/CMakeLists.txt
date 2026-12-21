@@ -1,4 +1,4 @@
-﻿add_library(zenith_shell_task
+add_library(zenith_shell_task
     shell_task.cpp
     cmds_chassis.cpp
     cmds_system.cpp
