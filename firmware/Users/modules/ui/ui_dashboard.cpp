@@ -1,7 +1,8 @@
 #include "ui_dashboard.hpp"
 
 #include "cmsis_os2.h"
-#include "island.hpp"
+#include "FreeRTOS.h"
+#include "task.h"
 #include "logging.h"
 #include "state.hpp"
 #include "supercap.hpp"
@@ -10,35 +11,125 @@
 #include <atomic>
 #include <cstdint>
 
-extern "C" {
-extern UART_HandleTypeDef huart1;
-}
-
 namespace ui_dashboard
 {
     namespace
     {
-        // 字号与行距。协议建议"字体大小:线宽 = 10:1"
-        constexpr std::uint8_t kFontBig = 40;
-        constexpr std::uint8_t kFontMid = 30;
-        constexpr std::uint16_t kLineStep = 55;
+        constexpr std::uint32_t kSampleTicks = 2;
+        constexpr std::uint32_t kRedrawMs = 2100;
+        constexpr unsigned kTestAttempts = 3;
+        StaticTask_t task_control{};
+        alignas(portBYTE_ALIGNMENT) StackType_t task_stack[768]{};
+        std::atomic_flag starting = ATOMIC_FLAG_INIT;
 
-        // 屏幕左下角起排布，逐行向上
-        constexpr std::uint16_t kX = 60;
-        constexpr std::uint16_t kY0 = 980;
+        enum Row : std::uint8_t {
+            Title, Cap, Motor, Mode, Buffer, Status, Yaw, Pitch, Roll, Chassis, kLineCount
+        };
+        struct TextStyle {
+            char name[4];
+            std::uint8_t layer;
+            std::uint16_t x, y, max_width;
+            std::uint8_t font, stroke;
+            ui::Color color;
+        };
 
-        // 每拍发几个图层：每帧 60 字节 @115200 约 6 ms，所以每拍只发 1 个，
-        // 节拍 20 Hz（chassis_task 每 50 ms 调一次）→ 20 帧/s < 30 Hz 上限，
-        // 且帧间隔远大于发送时长，不会出现 HAL_BUSY。
-        constexpr std::uint8_t kLinesPerTick = 1;
-        constexpr std::uint8_t kLineCount = 6;
+        // Text starts at the upper left of each slot on the 1920 x 1080 HUD.
+        // Reuse the original names and layers when moving existing labels.
+        constexpr TextStyle kRows[] = {
+            {"hdr", 0,  560, 158, 210, 32, 4, ui::kWhite},
+            {"cap", 1,  560, 103, 450, 27, 3, ui::kGreen},
+            {"pow", 2, 1040, 103, 410, 30, 3, ui::kYellow},
+            {"mod", 3, 1040, 158, 410, 29, 3, ui::kCyan},
+            {"buf", 4,  560,  48, 450, 27, 3, ui::kWhite},
+            {"saf", 5,  790, 158, 220, 30, 3, ui::kGreen},
+            {"imu", 6, 1560, 616, 320, 34, 4, ui::kCyan},
+            {"pit", 7, 1560, 556, 320, 34, 4, ui::kCyan},
+            {"rol", 8, 1560, 496, 320, 34, 4, ui::kCyan},
+            {"chs", 2, 1040,  48, 410, 30, 3, ui::kYellow},
+        };
+        static_assert(sizeof(kRows) / sizeof(kRows[0]) == kLineCount);
 
         std::atomic<bool> g_enabled{true};
-        std::atomic<std::uint32_t> g_sent{0};
-        std::atomic<std::uint32_t> g_dropped{0};
-        bool g_created[kLineCount]{};
-        bool g_cleared{false};
+        std::atomic<bool> test_requested{false};
+        std::atomic<osThreadId_t> task_id{nullptr};
+        std::atomic<std::uint32_t> sample_hz{}, cpu_permille{};
+
+        // Only uiThread modifies the snapshot and pending rows. Coalesce
+        // changes in place so the UART never drains a backlog of stale data.
+        struct Display {
+            SuperCapState cap{};
+            RefereeState ref{};
+            std::int32_t angles[3]{};
+            bool climbing{}, boost{}, fault{};
+            std::uint8_t limit_w{};
+            bool have_limit{};
+        };
+        Display current{};
+        bool pending[kLineCount]{};
+        bool add[kLineCount]{};
         std::uint8_t g_next{0};
+        std::uint32_t last_redraw{}, last_send{}, last_abort{};
+
+        void redraw(std::uint32_t now)
+        {
+            for (std::uint8_t i = 0; i < kLineCount; ++i)
+                pending[i] = add[i] = true;
+            last_redraw = now;
+            g_next = 0;
+        }
+
+        constexpr std::int32_t kMissing = 1000001;
+
+        // Track only visible tenths so IMU noise cannot monopolize the TX slots.
+        std::int32_t tenths(float value)
+        {
+            if (!(value > -100000.0f && value < 100000.0f))
+                return kMissing;
+            return static_cast<std::int32_t>(value * 10.0f + (value < 0.0f ? -0.5f : 0.5f));
+        }
+
+        void sample(const RefereeState& ref)
+        {
+            const auto cap = state::get<SuperCapState>();
+            const auto imu = state::get<ImuState>();
+            const auto ch = state::get<ChassisState>();
+            const bool climbing = ch.island_active;
+            const bool boost = supercap::fastGear();
+            const auto& old = current.cap;
+            pending[Cap] |= old.online != cap.online || old.available != cap.available ||
+                            old.energy_pct != cap.energy_pct || old.vbat_v != cap.vbat_v;
+            pending[Motor] |= old.online != cap.online || old.motor_power_w != cap.motor_power_w;
+            pending[Chassis] |= old.online != cap.online || old.chassis_power_w != cap.chassis_power_w;
+            pending[Mode] |= current.climbing != climbing || current.boost != boost;
+            // Only sample DATA[2] when a new 0x001 frame has entered the CAN TX queue.
+            if (cap.tx_count != old.tx_count)
+            {
+                pending[Buffer] |= !current.have_limit || current.limit_w != cap.tx_power_limit_w;
+                current.limit_w = cap.tx_power_limit_w;
+                current.have_limit = true;
+            }
+            pending[Buffer] |= current.ref.buffer_energy_j != ref.buffer_energy_j ||
+                               (current.ref.power_heat_frames == 0) != (ref.power_heat_frames == 0) ||
+                               (current.ref.power_heat_age_ms >= 1000) != (ref.power_heat_age_ms >= 1000);
+            pending[Status] |= old.online != cap.online || old.available != cap.available ||
+                          current.fault != ch.fault_active;
+            const auto& q = imu.quat;
+            const bool ready = q.w*q.w + q.x*q.x + q.y*q.y + q.z*q.z > 0.5f;
+            constexpr float deg = 57.29578f;
+            const auto& a = imu.euler_angle;
+            const float radians[] = {a.yaw, a.pitch, a.roll};
+            for (unsigned i = 0; i < 3; ++i)
+            {
+                const auto angle = ready ? tenths(radians[i] * deg) : kMissing;
+                pending[Yaw + i] |= current.angles[i] != angle;
+                current.angles[i] = angle;
+            }
+            current.cap = cap;
+            current.ref = ref;
+            current.climbing = climbing;
+            current.boost = boost;
+            current.fault = ch.fault_active;
+        }
 
         // ---- 无 printf 的定点格式化（避免在实时任务里拉入浮点 printf）----
         char* appendStr(char* p, const char* s)
@@ -67,228 +158,213 @@ namespace ui_dashboard
             return p;
         }
 
-        /// 定点打印，保留 1 位小数；超范围打印 "--"
-        char* appendFixed1(char* p, float value)
+        char* appendFixed1(char* p, std::int32_t scaled)
         {
-            if (!(value > -100000.0f && value < 100000.0f))
+            if (scaled == kMissing)
                 return appendStr(p, "--");
-            const bool neg = value < 0.0f;
-            if (neg)
-                value = -value;
-            const std::uint32_t scaled =
-                static_cast<std::uint32_t>(value * 10.0f + 0.5f);
-            if (neg)
+            if (scaled < 0)
+            {
                 *p++ = '-';
+                scaled = -scaled;
+            }
             p = appendUInt(p, scaled / 10U);
             *p++ = '.';
             *p++ = static_cast<char>('0' + (scaled % 10U));
             return p;
         }
 
-        void sendLine(std::uint8_t index, std::uint8_t layer, std::uint8_t color,
-                      const char* name3, std::uint16_t y, std::uint8_t font,
-                      const char* text)
-        {
-            // 首次用"增加"，之后用"修改"：同名同图层原地更新，不会叠字
-            const std::uint8_t operate =
-                g_created[index] ? ui::kModify : ui::kAdd;
-            if (ui::drawText(layer, color, name3, kX, y, font, text, operate))
-            {
-                g_created[index] = true;
-                g_sent.fetch_add(1U, std::memory_order_relaxed);
-            }
-            else
-            {
-                g_dropped.fetch_add(1U, std::memory_order_relaxed);
-            }
-        }
-
         void refreshLine(std::uint8_t index)
         {
-            char buf[32];
+            const auto& row = kRows[index];
+            auto color = row.color;
+            const auto& cap = current.cap;
+            char buf[48];
             char* p = buf;
-
             switch (index)
             {
-            case 0:   // 标题
+            case Title:
                 p = appendStr(p, "ZENITH");
-                *p = '\0';
-                sendLine(0, 0, ui::kWhite, "hdr", kY0 - 0 * kLineStep, kFontBig, buf);
                 break;
-
-            case 1:   // 超电
-            {
-                const auto cap = state::get<SuperCapState>();
-                p = appendStr(p, cap.online ? "CAP ON " : "CAP OFF ");
-                p = appendStr(p, "E:");
-                p = appendUInt(p, cap.energy_pct);
-                p = appendStr(p, "% V:");
-                p = appendFixed1(p, cap.online ? cap.vbat_v : 0.0f);
-                *p = '\0';
-                sendLine(1, 1, cap.online ? ui::kGreen : ui::kOwn, "cap",
-                         kY0 - 1 * kLineStep, kFontMid, buf);
+            case Cap:
+                if (!cap.online || !cap.available) color = ui::kOrange;
+                p = appendStr(p, !cap.online ? "CAP OFF " : (cap.available ? "CAP ON " : "CAP NA "));
+                p = cap.online ? appendUInt(p, cap.energy_pct) : appendStr(p, "--");
+                p = appendStr(p, "% ");
+                p = appendFixed1(p, cap.online ? tenths(cap.vbat_v) : kMissing);
+                *p++ = 'V';
                 break;
-            }
-
-            case 2:   // 功率：裁判实测 / 本地目标
+            case Motor:
+            case Chassis:
+                p = appendStr(p, index == Motor ? "MOTOR   " : "CHASSIS ");
+                p = cap.online ? appendUInt(p, index == Motor ? cap.motor_power_w : cap.chassis_power_w)
+                               : appendStr(p, "--");
+                *p++ = 'W';
+                break;
+            case Mode:
+                p = appendStr(p, "MODE    ");
+                p = appendStr(p, current.climbing ? "ISLAND" : (current.boost ? "BOOST" : "NORM"));
+                break;
+            case Buffer:
             {
-                const auto ref = state::get<RefereeState>();
-                const auto pl = state::get<PowerLimitState>();
-                p = appendStr(p, "P:");
-                if (ref.online)
-                    p = appendUInt(p, static_cast<std::uint32_t>(
-                                          ref.chassis_power_w + 0.5f));
-                else
-                    p = appendStr(p, "--");
-                p = appendStr(p, "/");
-                p = appendUInt(p, static_cast<std::uint32_t>(pl.p_target_w + 0.5f));
-                p = appendStr(p, "W");
-                *p = '\0';
-                sendLine(2, 2, ui::kYellow, "pow", kY0 - 2 * kLineStep, kFontMid, buf);
+                const auto& ref = current.ref;
+                p = appendStr(p, "BUF ");
+                p = ref.power_heat_frames && ref.power_heat_age_ms < 1000U
+                    ? appendUInt(p, ref.buffer_energy_j) : appendStr(p, "--");
+                p = appendStr(p, "J  LIMIT ");
+                p = current.have_limit ? appendUInt(p, current.limit_w) : appendStr(p, "--");
+                *p++ = 'W';
                 break;
             }
-
-            case 3:   // 档位：常规 / 加速 / 登岛
-            {
-                if (island::onlineMask() != 0U)
-                    p = appendStr(p, "MODE ISLAND");
-                else if (supercap::fastGear())
-                    p = appendStr(p, "MODE BOOST");
-                else
-                    p = appendStr(p, "MODE NORM");
-                *p = '\0';
-                sendLine(3, 3, ui::kPurple, "mod", kY0 - 3 * kLineStep, kFontMid, buf);
-                break;
-            }
-
-            case 4:   // 缓冲能量 / 裁判上限
-            {
-                const auto ref = state::get<RefereeState>();
-                p = appendStr(p, "BUF:");
-                p = appendUInt(p, ref.online ? ref.buffer_energy_j : 0U);
-                p = appendStr(p, "J REF:");
-                p = appendUInt(p, ref.online ? ref.chassis_power_limit_w : 0U);
-                p = appendStr(p, "W");
-                *p = '\0';
-                sendLine(4, 4, ui::kYellow, "buf", kY0 - 4 * kLineStep, kFontMid, buf);
-                break;
-            }
-
-            case 5:   // 报警（只在异常时显示具体原因）
-            default:
-            {
-                const auto ch = state::get<ChassisState>();
-                const auto cap = state::get<SuperCapState>();
-                const auto ref = state::get<RefereeState>();
-                if (ch.fault_active)
+            case Status:
+                if (current.fault || !cap.online || !cap.available) color = ui::kOrange;
+                if (current.fault)
                     p = appendStr(p, "SAFE");
                 else if (!cap.online)
                     p = appendStr(p, "CAP OFF");
-                else if (!ref.online)
-                    p = appendStr(p, "REF OFF");
+                else if (!cap.available)
+                    p = appendStr(p, "CAP NA");
                 else
                     p = appendStr(p, "OK");
-                *p = '\0';
-                sendLine(5, 5, ui::kOwn, "saf", kY0 - 5 * kLineStep, kFontMid, buf);
                 break;
+            case Yaw:
+            case Pitch:
+            case Roll:
+                *p++ = "YPR"[index - Yaw];
+                p = appendStr(p, ": ");
+                p = appendFixed1(p, current.angles[index - Yaw]);
+                break;
+            default:
+                return;
             }
+            *p = '\0';
+
+            // Shrink long values instead of overlapping the next column.
+            auto font = row.font;
+            const auto length = static_cast<std::uint32_t>(p - buf);
+            if (length * font > row.max_width)
+                font = static_cast<std::uint8_t>(row.max_width / length);
+            const auto operate = add[index] ? ui::kAdd : ui::kModify;
+            if (ui::drawText(row.layer, color, row.name, row.x, row.y, font, buf, operate, row.stroke))
+            {
+                // A client may ignore ADD for an existing row. Follow it with one
+                // rate-limited MODIFY so a missed limit change cannot persist.
+                pending[index] = index == Buffer && add[index];
+                add[index] = false;
             }
         }
     } // namespace
 
     void init()
     {
-        // 只复位内部状态，**不在这里发帧**：此时还没切到阻塞模式，
-        // 用 DMA 发第一帧若卡住 TIMEOUT，后面的发送会全部 BUSY。
-        for (std::uint8_t i = 0; i < kLineCount; ++i)
-            g_created[i] = false;
-        g_next = 0;
-        g_cleared = false;
+        redraw(HAL_GetTick());
     }
 
     namespace
     {
-        // 清掉 0~5 层的残留图形（任务启动后的第一件事）
-        void clearLayers()
+        void uiThread(void*)
         {
-            for (std::uint8_t layer = 0; layer < kLineCount; ++layer)
-                (void)ui::deleteLayer(layer);
-            for (std::uint8_t i = 0; i < kLineCount; ++i)
-                g_created[i] = false;
-            g_next = 0;
-            g_cleared = true;
-        }
-
-        // 独立任务：20 Hz 刷新，每拍 1 个图层，阻塞发送（约 5 ms）
-        void uiThread(void* /*argument*/)
-        {
-            osDelay(500);   // 等裁判链路与状态先起来
-            clearLayers();
-
-            std::uint32_t fails = 0;
+            auto next = osKernelGetTickCount();
+            auto window = next;
+            const auto self = static_cast<TaskHandle_t>(osThreadGetId());
+            std::uint32_t cycles = ulTaskGetRunTimeCounter(self);
+            std::uint32_t samples = 0;
             for (;;)
             {
-                if (g_enabled.load(std::memory_order_relaxed))
+                tick(HAL_GetTick());
+                ++samples;
+                const auto now = osKernelGetTickCount();
+                if (now - window >= 1000U)
                 {
-                    const std::uint32_t before = ui::stats().fail;
-                    refreshLine(g_next);
-                    g_next = static_cast<std::uint8_t>((g_next + 1U) % kLineCount);
-                    const bool ok = (ui::stats().fail == before);
-
-                    if (ok)
-                    {
-                        fails = 0;
-                    }
-                    else if (++fails >= 10U)
-                    {
-                        // UART 状态机卡住（历史遗留的 BUSY_TX）：强制中止复位。
-                        // 这会顺带清掉 RX 挂起，由 referee 的接收看门狗在 100 ms
-                        // 内重新挂上，所以是安全的。
-                        (void)HAL_UART_AbortTransmit(&huart1);
-                        fails = 0;
-                    }
+                    const auto total = ulTaskGetRunTimeCounter(self);
+                    sample_hz.store(samples * 1000U / (now - window));
+                    cpu_permille.store((total - cycles) / (SystemCoreClock / 1000U));
+                    cycles = total;
+                    samples = 0;
+                    window = now;
                 }
-                osDelay(50);
+                next += kSampleTicks;
+                if (static_cast<std::int32_t>(now - next) >= 0) next = now + kSampleTicks;
+                osDelayUntil(next);
             }
         }
-    } // namespace
+    }
 
     bool startTask()
     {
-        // 必须先切阻塞模式再起任务：阻塞发送不依赖 TX DMA 的完成中断
-        // （实测该中断不触发，gState 会永久卡在 BUSY_TX）。
-        ui::setBlocking(true);
-
+        if (task_id.load()) return true;
+        if (starting.test_and_set()) return false;
+        if (task_id.load())
+        {
+            starting.clear();
+            return true;
+        }
         const osThreadAttr_t attr = {
             .name = "uiTask",
-            .stack_size = 768 * 4,
+            .cb_mem = &task_control,
+            .cb_size = sizeof(task_control),
+            .stack_mem = task_stack,
+            .stack_size = sizeof(task_stack),
             .priority = (osPriority_t) osPriorityLow,
         };
         const osThreadId_t id = osThreadNew(uiThread, nullptr, &attr);
         if (id == nullptr)
         {
+            starting.clear();
             log_err("[ui] task create failed");
             return false;
         }
-        log_inf("[ui] dashboard task started (20 Hz, 1 layer per tick)");
+        task_id.store(id);
+        starting.clear();
+        log_inf("[ui] dashboard: 500 Hz sampling, DMA up to 20 Hz");
         return true;
     }
 
-    void tick(std::uint32_t /*now_ms*/)
+    void tick(std::uint32_t now)
     {
-        if (!g_enabled.load(std::memory_order_relaxed))
-            return;
-
-        for (std::uint8_t n = 0; n < kLinesPerTick; ++n)
+        referee_ui::serviceTx();
+        static unsigned attempts_left = 0;
+        if (test_requested.exchange(false)) attempts_left = kTestAttempts;
+        if (!enabled() && !attempts_left)
         {
-            refreshLine(g_next);
-            g_next = static_cast<std::uint8_t>((g_next + 1U) % kLineCount);
+            current.ref.online = false;
+            return;
+        }
+        const auto ref = state::get<RefereeState>();
+        if (!ref.online || !referee_ui::isHeavyRobot(ref.robot_id))
+        {
+            current.ref.online = false;
+            return;
+        }
+        const auto aborts = ui::stats().aborts;
+        if (!current.ref.online || current.ref.robot_id != ref.robot_id ||
+            now - last_redraw >= kRedrawMs || aborts != last_abort)
+            redraw(now);
+        last_abort = aborts;
+        sample(ref);
+        if (now - last_send < referee_ui::kMinIntervalMs) return;
+        if (attempts_left)
+        {
+            if (ui::drawText(9, ui::kYellow, "tst", 200, 700, 80, "ZENITH UI"))
+                attempts_left = 0;
+            else if (--attempts_left == 0)
+                log_err("[ui] test frame rejected after retries");
+            last_send = now;
+            return;
+        }
+        for (std::uint8_t n = 0; n < kLineCount; ++n)
+        {
+            const auto index = g_next;
+            g_next = (g_next + 1U) % kLineCount;
+            if (!pending[index]) continue;
+            refreshLine(index);
+            last_send = now;
+            break;
         }
     }
 
     void selfTest()
     {
-        (void)ui::drawText(9, ui::kYellow, "tst", 200, 700, 80, "ZENITH UI");
+        test_requested.store(true, std::memory_order_relaxed);
     }
 
     void setEnabled(bool on)
@@ -303,11 +379,18 @@ namespace ui_dashboard
 
     std::uint32_t sentFrames()
     {
-        return g_sent.load(std::memory_order_relaxed);
+        return ui::stats().completed;
     }
 
     std::uint32_t droppedFrames()
     {
-        return g_dropped.load(std::memory_order_relaxed);
+        const auto s = ui::stats();
+        return s.fail + s.aborts;
+    }
+
+    TaskStats taskStats()
+    {
+        const auto id = task_id.load();
+        return {sample_hz.load(), cpu_permille.load(), id ? osThreadGetStackSpace(id) : 0U};
     }
 } // namespace ui_dashboard

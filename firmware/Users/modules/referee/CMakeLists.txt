@@ -6,3 +6,4 @@ target_link_libraries(zenith_referee PUBLIC
         logging
 )
 target_link_libraries(zenith_referee PRIVATE rpl::rpl)
+target_compile_options(zenith_referee PRIVATE -mno-unaligned-access)

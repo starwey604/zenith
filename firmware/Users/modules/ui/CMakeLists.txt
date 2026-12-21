@@ -4,6 +4,7 @@ target_link_libraries(zenith_ui PUBLIC
         stm32cubemx
         zenith_state
         zenith_supercap
-        zenith_island
+        zenith_referee
         logging
 )
+target_compile_options(zenith_ui PRIVATE -mno-unaligned-access)

@@ -141,10 +141,15 @@ namespace shell_system
     // 自定义 UI 仪表盘：ui on|off|test
     void cmd_ui(std::string_view arg)
     {
+        if ((arg == "on" || arg == "test") && !ui_dashboard::startTask())
+        {
+            log_err("[ui] task unavailable");
+            return;
+        }
         if (arg == "on")
         {
             ui_dashboard::setEnabled(true);
-            log_inf("[ui] ON (10 Hz, 2 layers per tick on USART1)");
+            log_inf("[ui] ON (500 Hz sampling, up to 20 Hz DMA on USART1)");
         }
         else if (arg == "off")
         {
@@ -154,7 +159,7 @@ namespace shell_system
         else if (arg == "test")
         {
             ui_dashboard::selfTest();
-            log_inf("[ui] self-test frame sent (look for ZENITH UI on screen)");
+            log_inf("[ui] test queued, waiting for valid R1/B1 status");
         }
         else
         {
@@ -170,6 +175,12 @@ namespace shell_system
     void cmd_ui_stat()
     {
         const auto s = ui::stats();
+        const auto t = ui_dashboard::taskStats();
+        log_inf("[ui] tx_done=%lu sample_hz=%lu cpu_permille=%lu stack_free_min=%lu B",
+                static_cast<unsigned long>(s.completed),
+                static_cast<unsigned long>(t.sample_hz),
+                static_cast<unsigned long>(t.cpu_permille),
+                static_cast<unsigned long>(t.stack_free_min));
         log_inf("[ui] attempts=%lu ok=%lu fail=%lu aborts=%lu last_rc=%lu",
                 static_cast<unsigned long>(s.attempts),
                 static_cast<unsigned long>(s.ok),
@@ -206,11 +217,15 @@ namespace shell_system
                 static_cast<unsigned>(r.maximum_hp),
                 static_cast<unsigned>(r.chassis_power_limit_w),
                 static_cast<unsigned>(r.chassis_output_on));
-        log_inf("  chassis: %.2f V  %.2f A  %.2f W   buffer_energy=%u J",
-                static_cast<double>(r.chassis_voltage_v),
-                static_cast<double>(r.chassis_current_a),
-                static_cast<double>(r.chassis_power_w),
-                static_cast<unsigned>(r.buffer_energy_j));
+        if (r.legacy_telemetry)
+            log_inf("  legacy chassis: %.2f V  %.2f A  %.2f W",
+                    static_cast<double>(r.chassis_voltage_v),
+                    static_cast<double>(r.chassis_current_a),
+                    static_cast<double>(r.chassis_power_w));
+        if (r.power_heat_frames && r.power_heat_age_ms < 1000U)
+            log_inf("  buffer_energy=%u J", static_cast<unsigned>(r.buffer_energy_j));
+        else
+            log_inf("  buffer_energy=--");
     }
 
     void cmd_can_diag()

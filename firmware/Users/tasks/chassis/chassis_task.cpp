@@ -91,7 +91,7 @@ extern "C" void StartChassisTask(void*)
     if (!referee::init())
         log_err("[chassis] referee init failed (USART1)");
 
-    // 自定义 UI：清掉上一局的残留图层，然后起独立任务刷新
+    // The low-priority dashboard reads snapshots and owns UI transmission.
     ui_dashboard::init();
     (void)ui_dashboard::startTask();
 
@@ -344,7 +344,8 @@ extern "C" void StartChassisTask(void*)
             tin.cap_available = cap_st.available;
             tin.referee_online = ref_st.online;
             tin.boost_gear = supercap::fastGear();
-            tin.climb = island::active() && island::onlineMask() != 0U;
+            snapshot.island_active = island::active();
+            tin.climb = snapshot.island_active && island::onlineMask() != 0U;
             tin.energy_pct = cap_st.energy_pct;
             tin.buffer_energy_j = ref_st.buffer_energy_j;
             tin.referee_age_ms = ref_st.online ? ref_st.robot_status_age_ms : 0xFFFFFFFFU;

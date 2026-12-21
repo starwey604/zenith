@@ -17,6 +17,6 @@ namespace referee
     /// 周期性调用（建议 200~500 Hz）：把收到的字节喂给解析器并发布 RefereeState。
     void poll();
 
-    /// 中断上下文：DMA 空闲事件里由 HAL 回调转发过来（size = 本次收到的字节数）。
+    /// DMA HT/TC/IDLE event. Size is an absolute position, not a byte count.
     void onBurst(std::uint16_t size);
 }
