@@ -19,6 +19,11 @@ namespace chassis_cmd
         std::atomic<std::uint32_t> g_expire_ms{0};
         std::atomic<bool> g_continuous{false};
         std::atomic<bool> g_estop{false};
+        // 台架模式：为真时 chassis_remote::step() 让路，bench 命令直接生效
+        std::atomic<bool> g_bench_override{false};
+        // SC6：DATA[2] 跟随裁判上限（只降不升），默认打开
+        std::atomic<bool> g_ref_limit_enabled{true};
+        std::atomic<std::uint16_t> g_ref_sim_w{0};   // ref_sim 模拟裁判上限
         std::atomic<bool> g_gain_pending{false};
 
 
@@ -238,6 +243,45 @@ namespace chassis_cmd
         return g_estop.load(std::memory_order_acquire);
     }
 
+    // ---- 台架模式 ----------------------------------------------------------
+    // 遥控在线时 chassis_remote::step() 会接管整个控制周期（bench 命令永远
+    // 轮不到执行）。台架实验（堵转/空转电流扫描）需要绕过它，所以给一个显式
+    // 开关：打开后 step() 直接返回 false，让 chassis_task 走 bench 分支。
+    // 默认关闭；忘记关掉时也只是回到正常遥控控制。
+    void setBenchOverride(const bool on)
+    {
+        release();
+        g_bench_override.store(on, std::memory_order_release);
+    }
+
+    bool benchOverride()
+    {
+        return g_bench_override.load(std::memory_order_acquire);
+    }
+    // 打开后 DATA[2] 跟随 min(裁判下发值, 本队硬上限)，只降不升。默认打开：
+    // 裁判下发 80 W 时行为与手动 50 W 完全一致，规则下调时才自动收紧。
+    void setRefLimitEnabled(const bool on)
+    {
+        g_ref_limit_enabled.store(on, std::memory_order_release);
+    }
+
+    bool refLimitEnabled()
+    {
+        return g_ref_limit_enabled.load(std::memory_order_acquire);
+    }
+
+    // SC6 压测用的模拟裁判上限：0 = 关闭。非 0 时 chassis_task 的 DATA[2] 守卫
+    // 忽略真实裁判值、改用该值（仍受本队硬上限 50 W 钳位）。
+    void setRefSimW(const std::uint16_t watts)
+    {
+        g_ref_sim_w.store(watts, std::memory_order_release);
+    }
+
+    std::uint16_t refSimW()
+    {
+        return g_ref_sim_w.load(std::memory_order_acquire);
+    }
+
     void setLoopMode(const std::uint8_t mode)
     {
         if (mode > 3)
@@ -323,6 +367,49 @@ namespace chassis_cmd
         std::atomic<bool> g_pos_hold{chassis_def::kPosHoldDefaultOn};
         // 航向补偿是否跟随档位（S 档开）。关掉后由 yaw_switch 手动决定。
         std::atomic<bool> g_yaw_follow{true};
+        // 报警声总开关（buzzer on|off）
+        std::atomic<bool> g_alarm_sound{true};
+        // 蜂鸣来源诊断
+        std::atomic<std::uint8_t>  g_alarm_src{0};
+        std::atomic<std::uint32_t> g_alarm_pushes{0};
+    }
+
+    void noteAlarmSource(std::uint8_t source)
+    {
+        g_alarm_src.store(source, std::memory_order_relaxed);
+        g_alarm_pushes.fetch_add(1U, std::memory_order_relaxed);
+    }
+
+    std::uint8_t lastAlarmSource()
+    {
+        return g_alarm_src.load(std::memory_order_relaxed);
+    }
+
+    std::uint32_t alarmPushCount()
+    {
+        return g_alarm_pushes.load(std::memory_order_relaxed);
+    }
+
+    const char* alarmSourceName(std::uint8_t source)
+    {
+        switch (source)
+        {
+        case 1: return "fault";
+        case 2: return "supercap";
+        case 3: return "melody";
+        case 4: return "shell";
+        default: return "none";
+        }
+    }
+
+    void setAlarmSound(bool on)
+    {
+        g_alarm_sound.store(on, std::memory_order_relaxed);
+    }
+
+    bool alarmSound()
+    {
+        return g_alarm_sound.load(std::memory_order_relaxed);
     }
 
     void setWheelHold(bool on)
@@ -357,18 +444,26 @@ namespace chassis_cmd
 
     namespace
     {
+        // Single-core MCU: keep the snapshot and pending bit indivisible.
+        struct SpinGuard {
+            const std::uint32_t primask = __get_PRIMASK();
+            SpinGuard() { __disable_irq(); }
+            ~SpinGuard() { __set_PRIMASK(primask); }
+        };
         SpinTuning        g_spin{};
         std::atomic<bool> g_spin_pending{false};
     }
 
     void setSpin(const SpinTuning& tuning)
     {
+        SpinGuard guard;
         g_spin = tuning;
         g_spin_pending.store(true, std::memory_order_release);
     }
 
     bool takeSpin(SpinTuning& tuning)
     {
+        SpinGuard guard;
         if (!g_spin_pending.exchange(false, std::memory_order_acquire))
             return false;
         tuning = g_spin;
@@ -377,6 +472,7 @@ namespace chassis_cmd
 
     SpinTuning spin()
     {
+        SpinGuard guard;
         return g_spin;
     }
 }

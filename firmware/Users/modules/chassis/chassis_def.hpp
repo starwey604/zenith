@@ -58,6 +58,13 @@ namespace chassis_def
     constexpr float kRemoteMaxLinearMps = 1.4f;
     constexpr float kRemoteMaxYawRadS = 2.5f;
 
+    // SC8 加速档：平移和自转都取轮速上限对应的最大速度
+    //   平移：v = kMaxWheelRadS × r = 40 × 0.076 = 3.04 m/s
+    //   自转：ω = v / (半轴距+半轮距) = 3.04 / 0.4 = 7.6 rad/s
+    constexpr float kFastMaxLinearMps = kMaxWheelRadS * kWheelRadiusM;
+    constexpr float kFastMaxYawRadS =
+        kMaxWheelRadS * kWheelRadiusM / (kHalfWheelbaseM + kHalfTrackM);
+
     // VT13/VT03 switch position that means "safe: motors off". Position 0 is the
     // default (up) position on the transmitter.
     constexpr std::uint8_t kRemoteSafeSwitch = 0;
@@ -68,6 +75,11 @@ namespace chassis_def
     // 只有这个档位允许底盘运动（S）。C 档是保护，N 档留给机械臂，
     // 两者都必须让底盘卸力，否则操作机械臂时推摇杆车会乱动。
     constexpr std::uint8_t kChassisSwitch = 2;
+
+// 本队底盘功率硬上限（W）：重装底盘按规则就是 50 W。
+// 裁判系统在测试模式下会下发更高的值（实测 80 W），一律压到这个上限；
+// 只有裁判下发**更低**的值时才真正收紧（只降不升）。见 chassis_cmd::refLimitEnabled()。
+constexpr std::uint8_t kTeamChassisLimitW = 50;
 
     // 键鼠模式的转向角速度：鼠标只有 ±1 两档，用摇杆的 2.5 rad/s 会觉得太慢，
     // 这里给更高的上限让转向跟手感更好。
@@ -83,7 +95,7 @@ namespace chassis_def
     // 平移打杆时：先收窄起伏 → 再降速 → 但不低于 kSpinMinRadS（生存底线）。
     // 满杆平移 1.4 m/s 时预算上限 4.10 rad/s，被 4.5 兜住 → 逆解等比缩放约 5%。
     constexpr float kSpinWheelBudgetRatio = 1.0f;
-    constexpr float kSpinMinRadS = 4.5f;
+    constexpr float kSpinMinRadS = 2.0f;
     constexpr float kSpinRateSlewRadS2 = 20.0f; // 只限加速，减速立即生效
 
     // 正弦：sine 过零会停住；bias 在 [rate, rate+amp] 起伏、不过零（默认）。
@@ -113,8 +125,8 @@ namespace chassis_def
     // 总线诊断的采样周期（每 N 个控制周期查一次，1 kHz 下 10 ms 一次）。
     constexpr uint32_t kBusDiagPeriodMs = 10;
 
-    // 是否把"遥控器断联"算作故障。图传解析目前是骨架版，RemoteState 永远
-    // offline，所以默认关闭；C2 重做完再打开。
+    // DriveGate stops stale control independently. A global fault would also
+    // block explicitly selected bench operation without a receiver.
     constexpr bool kFaultOnRemoteLoss = false;
 
     // 只对"上电后曾经上线过"的轮子做掉线检测。
@@ -169,6 +181,11 @@ namespace chassis_def
 
     // 目标为 0 时每周期清速度环积分：否则残余积分会先冲过头再反向补，停不稳
     constexpr bool kResetIntegralOnZeroTarget = true;
+    // 但"清积分"不能等于"断电流"：目标为 0 时若车还在滑行，仍要让速度环出
+    // 反向电流去制动，否则松杆后靠摩擦慢慢停，会明显滑出去一段。
+    // 只有转速低于 kStopSpeedRadS 才真正断电并清积分。
+    constexpr float kStopSpeedRadS   = 0.60f;   // 输出轴 rad/s，低于此认为已停住
+    constexpr float kBrakeCurrentA   = 6.00f;   // 制动电流上限（A），C620 最大 20 A
 
 
     // ------------------------------------------------------------------- loops
@@ -194,6 +211,15 @@ namespace chassis_def
     constexpr float kCurrentKd = 0.0f;
     constexpr float kCurrentMaxOutput = 10.0f;
     constexpr float kCurrentIntegralLimit = 5.0f;
+
+    // 冷启动 / bus-off 恢复后的发送保护时长。这段时间这条总线一帧都不发
+    // （0x200 / 0x1FF / 0x001 全部拦住），避免电调还没上电时无人 ACK 产生
+    // 错误帧、把 TEC 顶到 bus-off。收到第一帧反馈会提前解除。
+    // 连续 bus-off 重启会指数退避：1x / 2x / 4x / 8x，封顶 5 s。
+    constexpr std::uint32_t kCanStartupGuardMs = 500;
+
+    // 底盘 4 个 C620（ESC 1..4）共用的发送帧。登岛的 ESC 5..8 用 0x1FF，各自独占一组。
+    constexpr std::uint32_t kCanTxGroupId = 0x200;
 
     // ------------------------------------------------------------- task timing
     // 控制周期必须等于 C620 反馈周期（SC0：500 Hz / 2 ms）。两个方向都有约束：

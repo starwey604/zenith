@@ -1,6 +1,8 @@
 # Zenith 下位机固件 · DM-MC02
 
 问题部分：26.12.04底盘部分在进行与图传遥控连接时出现了RPL解析栈溢出，初步解决方案是扩大RPL的的栈
+26.12.10 c620电调调节反馈频率需要不接电机否则assistance根本识别不到（网上说usb-ttl成功率不高的原因可能就是没拔出电机）
+26.12.17希望可以回收小陀螺急停产生的负功率给超电充电，否则在加速档只有底盘的情况下超电很快就用完了，可是为什么从vofa里面看电容容量每次急停回收的都微乎其微啊！！！重装不要停止转动啊！！！！
 
 这份基线运行在达妙 DM-MC02（STM32H723VGT6）上。底盘组从 [chassis_task.cpp](Users/tasks/chassis/chassis_task.cpp) 接手四个麦轮，机械臂组从 [arm_task.cpp](Users/tasks/arm/arm_task.cpp) 接手关节反馈。上电后即可通过 USART10 检查传感器与总线：底盘只发零电流组帧，机械臂不发使能或运动帧。
 
@@ -119,3 +121,53 @@ git switch -c firmware/chassis firmware/main
 ```
 
 机械臂组对应执行 `git switch -c firmware/arm firmware/main`；分支已存在时用 `git switch <分支名>`。底盘组负责 `Users/tasks/chassis/`，机械臂组负责 `Users/tasks/arm/`。新增共享状态字段、修改电机接口或调整 `.ioc` 前，先约定字段单位、ID 和外设归属，把公共改动单独合回基线，再由两组同步。提交前构建两种配置；板测记录注明所用总线、ESC / 关节 ID 和观察到的反馈。
+
+## 默认开关状态与待调整项
+
+上电默认值如下（除非另有说明，均在代码里硬编码）：
+
+| 开关 | 默认 | 打开方式 | 说明 |
+|---|---|---|---|
+| 实测功率慢速外环 `outer` | **ON** | `outer on` / `outer off` | 单向修正，只往下压 0~+15 W |
+| SC5 分段模型 | ON | — | 低段 <80 W、混合 80~100 W、高段 >100 W（按四轮总功率） |
+| 超电自动模式 `cap_auto` | ON | `cap_auto on|off` | `P_target = DATA[2] + boost` |
+| 裁判上限跟随 `cap_ref` | ON | `cap_ref on|off` | 只降不升，`DATA[2] = min(裁判, 50 W)` |
+| 超电失联报警 `cap_alarm` | ON | `cap_alarm on|off` | |
+| 提示音 `sound` | ON | `sound on|off` | |
+| 位置保持 `poshold` | **ON** | `poshold on|off` | 松杆 + S 档时保持位置 |
+| 航向保持跟随 S 档 `yaw_follow` | ON | `yaw_follow on|off` | |
+| 航向保持 | **跟档位** | S 档自动开，其它档关 | `yawFollow=true` 时由 S 档（switch=2）自动开关；`yaw_follow off` 后由 `yaw_switch` 手动决定 |
+| 超电使能 `cap_enable` | **ON** | 遥控左键（S 档）切换 或 `cap_set 0|1 <W>` | 上电自动发 enable 帧 |
+| 档位 `cap_gear` | **常规档** | 暂停键 或 `cap_gear on\|off` | 整套预设切换，见下 |
+| 台架模式 `bench` | OFF | `bench on` | 台架命令旁路遥控 |
+| VOFA 输出 | OFF | `vofa on` | UART10，注意与日志共用 |
+| 小陀螺 SPIN 子模式 | 关闭（CHASSIS） | 拨盘 zone 1 + 扳机 | 退出按右键（rbtn） |
+| `kFaultOnRemoteLoss` | **false** | 改代码 | 遥控失联目前只停控，不进 FAULT_SAFE |
+
+### 档位预设（SC8）
+
+`cap_gear on|off`（或 S 档暂停键）统一切换整套参数，上电默认常规档：
+
+| 档位 | 模式 / 目标 | 功率闭环 `outer` | 超电使能 |
+|---|---|---|---|
+| **常规档** `cap_gear off` | 自动：DATA[2] 50 + boost 50 → **P_target 100 W** | **ON** | ON |
+| **加速档** `cap_gear on` | 手动：P_target 300 W（安全层裁剪/低缓冲后约 **196 W**） | **OFF（开环）** | ON |
+
+`cap_boost` 仍可改常规档的加速量；`cap_power` / `cap_auto` 可手动覆盖（会脱离预设）。
+
+加速档同时放开速度上限（按轮速 40 rad/s 折算）：
+
+| 量 | 常规档 | 加速档 |
+|---|---|---|
+| 遥控平移满杆 | `kRemoteMaxLinearMps` 1.4 m/s | **3.04 m/s**（`kFastMaxLinearMps`） |
+| 遥控自转满杆 | `kRemoteMaxYawRadS` 2.5 rad/s | **7.6 rad/s**（`kFastMaxYawRadS`） |
+| 小陀螺 ω | `spin_rate` 设定值（≤7 rad/s） | **自动顶到轮速预算上限**（空载 7.6 rad/s） |
+
+### 待以后调整
+
+1. ~~**超电使能**~~：已改为上电默认使能（`g_enable{true}`）。遥控**左键（S 档）**仍可在 `[cap] supercap ON/OFF` 之间切换，shell `cap_set 0|1 <W>` 也可控制。
+2. **遥控失联故障**：`chassis_def::kFaultOnRemoteLoss = false`。当前遥控失联只在
+   `chassis_remote` 层按 100 ms 数据时效判定 `remote.online=false`（停控 + 需重新解锁），
+   不会进入 FAULT_SAFE。是否改为进故障保护以后再定。
+3. **摇杆失联/急停/故障后解锁**：必须摇杆回中、松开按键、切到 C/N 档再回 S 档，不会继承此前的
+   SPIN 小陀螺状态；台架模式需显式 `bench on`。

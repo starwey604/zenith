@@ -2,6 +2,7 @@
 // 底盘相关命令在 cmds_chassis.cpp。
 
 #include "cmds_system.hpp"
+#include "chassis_cmd.hpp"
 #include "cmd_queue.hpp"
 #include "cmsis_os2.h"
 #include "fdcan.h"
@@ -11,9 +12,17 @@
 #include "motor_base.hpp"
 #include "power.hpp"
 #include "state.hpp"
+#include "ui_dashboard.hpp"
+#include "ui_draw.hpp"
 #include "vt_remote.hpp"
+#include "ins_task.hpp"
 #include <cinttypes>
 #include <cstring>
+
+// freertos.c 里定义的任务句柄（C 链接），排障时读一下
+extern "C" {
+extern osThreadId_t vofaTaskHandle;
+}
 
 namespace shell_system
 {
@@ -58,6 +67,14 @@ namespace shell_system
     void cmd_sys_info()
     {
         log_inf("Zenith Firmware on DM-MC02 (STM32H723VGT6)");
+        // 排障用：vofa 任务句柄。为 0 说明 osThreadNew 失败（堆不够）。
+        log_inf("vofa task=%p", (void*)vofaTaskHandle);
+        log_inf("log dropped=%u", log_dropped());
+        log_inf("vofa mode=%d sent=%lu fail=%lu last_rc=%lu",
+                VofaGetMode(),
+                static_cast<unsigned long>(VofaSentFrames()),
+                static_cast<unsigned long>(VofaFailedFrames()),
+                static_cast<unsigned long>(VofaLastResult()));
     }
 
     void cmd_imu()
@@ -80,6 +97,137 @@ namespace shell_system
                 static_cast<double>(s.euler_angle.yaw));
     }
 
+    // 手动重标定陀螺零偏：必须在车完全静止时发，由 ins 任务真正执行。
+    void cmd_imu_cal()
+    {
+        const auto ch = state::get<ChassisState>();
+        float max_speed = 0.0f;
+        for (const float speed : ch.speed_rad_s)
+        {
+            const float mag = std::fabs(speed);
+            if (mag > max_speed) max_speed = mag;
+        }
+        if (max_speed > 0.5f)
+        {
+            log_wrn("[imu_cal] wheels still moving (max %.2f rad/s), stop first",
+                    static_cast<double>(max_speed));
+        }
+        RequestImuCalibration();
+        log_inf("[imu_cal] requested; ins task re-zeroes the gyro when still");
+    }
+
+    // VOFA and the text console share UART10. Streaming mutes text TX only.
+    void cmd_vofa(std::string_view mode)
+    {
+        if (mode == "off")
+        {
+            VofaSetMode(0);
+            log_inf("[vofa] OFF: shell console restored");
+        }
+        else if (mode == "on")
+        {
+            VofaSetMode(1);
+        }
+        else if (mode == "power")
+        {
+            VofaSetMode(2);
+        }
+        else
+        {
+            log_err("[vofa] usage: vofa on | power | off");
+        }
+    }
+
+    // 自定义 UI 仪表盘：ui on|off|test
+    void cmd_ui(std::string_view arg)
+    {
+        if ((arg == "on" || arg == "test") && !ui_dashboard::startTask())
+        {
+            log_err("[ui] task unavailable");
+            return;
+        }
+        if (arg == "on")
+        {
+            ui_dashboard::setEnabled(true);
+            log_inf("[ui] ON (500 Hz sampling, up to 20 Hz DMA on USART1)");
+        }
+        else if (arg == "off")
+        {
+            ui_dashboard::setEnabled(false);
+            log_inf("[ui] OFF");
+        }
+        else if (arg == "test")
+        {
+            ui_dashboard::selfTest();
+            log_inf("[ui] test queued, waiting for valid R1/B1 status");
+        }
+        else
+        {
+            log_err("[ui] usage: ui on | off | test");
+        }
+        log_inf("[ui] enabled=%u sent=%lu dropped=%lu",
+                ui_dashboard::enabled() ? 1U : 0U,
+                static_cast<unsigned long>(ui_dashboard::sentFrames()),
+                static_cast<unsigned long>(ui_dashboard::droppedFrames()));
+    }
+
+    // UI 发送链路诊断：ui_stat
+    void cmd_ui_stat()
+    {
+        const auto s = ui::stats();
+        const auto t = ui_dashboard::taskStats();
+        log_inf("[ui] tx_done=%lu sample_hz=%lu cpu_permille=%lu stack_free_min=%lu B",
+                static_cast<unsigned long>(s.completed),
+                static_cast<unsigned long>(t.sample_hz),
+                static_cast<unsigned long>(t.cpu_permille),
+                static_cast<unsigned long>(t.stack_free_min));
+        log_inf("[ui] attempts=%lu ok=%lu fail=%lu aborts=%lu last_rc=%lu",
+                static_cast<unsigned long>(s.attempts),
+                static_cast<unsigned long>(s.ok),
+                static_cast<unsigned long>(s.fail),
+                static_cast<unsigned long>(s.aborts),
+                static_cast<unsigned long>(s.last_rc));
+        log_inf("  gState=%lu RxState=%lu dma_tx_linked=%u",
+                static_cast<unsigned long>(s.g_state),
+                static_cast<unsigned long>(s.rx_state),
+                s.dma_tx_linked ? 1U : 0U);
+    }
+
+    // 裁判系统状态（PM02 User 口 → USART1）。
+    // 先看 rx_bytes 是否在涨：涨 = 接线对了；不涨 = 电平/线序/裁判没发。
+    void cmd_referee()
+    {
+        const auto r = state::get<RefereeState>();
+
+        log_inf("[referee] %s   rx_bytes=%lu bursts=%lu  rs=%lu ph=%lu",
+                r.online ? "ONLINE" : "OFFLINE",
+                static_cast<unsigned long>(r.rx_bytes),
+                static_cast<unsigned long>(r.rx_bursts),
+                static_cast<unsigned long>(r.robot_status_frames),
+                static_cast<unsigned long>(r.power_heat_frames));
+        log_inf("  age: rs=%lu ms  ph=%lu ms   overflow=%lu push_err=%lu",
+                static_cast<unsigned long>(r.robot_status_age_ms),
+                static_cast<unsigned long>(r.power_heat_age_ms),
+                static_cast<unsigned long>(r.ring_overflow),
+                static_cast<unsigned long>(r.push_errors));
+        log_inf("  id=%u level=%u hp=%u/%u  chassis_limit=%u W  chassis_out=%u",
+                static_cast<unsigned>(r.robot_id),
+                static_cast<unsigned>(r.robot_level),
+                static_cast<unsigned>(r.current_hp),
+                static_cast<unsigned>(r.maximum_hp),
+                static_cast<unsigned>(r.chassis_power_limit_w),
+                static_cast<unsigned>(r.chassis_output_on));
+        if (r.legacy_telemetry)
+            log_inf("  legacy chassis: %.2f V  %.2f A  %.2f W",
+                    static_cast<double>(r.chassis_voltage_v),
+                    static_cast<double>(r.chassis_current_a),
+                    static_cast<double>(r.chassis_power_w));
+        if (r.power_heat_frames && r.power_heat_age_ms < 1000U)
+            log_inf("  buffer_energy=%u J", static_cast<unsigned>(r.buffer_energy_j));
+        else
+            log_inf("  buffer_energy=--");
+    }
+
     void cmd_can_diag()
     {
         FDCAN_HandleTypeDef* buses[] = {&hfdcan1, &hfdcan2, &hfdcan3};
@@ -87,11 +235,15 @@ namespace shell_system
         for (auto* bus : buses)
         {
             const auto d = motor::MotorBase::snapshotCanBusDiag(bus);
-            log_inf("FDCAN%u registered=%" PRIu32 " tx_ok=%" PRIu32 " tx_fail=%" PRIu32
+            log_inf("FDCAN%u motors=%" PRIu32 " cbs=%" PRIu32 " alive=%u guard=%" PRIu32
+                    " tx_ok=%" PRIu32 " tx_fail=%" PRIu32
                     " rx_irq=%" PRIu32 " rx_msg=%" PRIu32 " rx_unknown=%" PRIu32
                     " lec=%" PRIu32 " bus_off=%" PRIu32 " tec=%" PRIu32 " rec=%" PRIu32,
                     ++number,
-                    motor::MotorBase::registeredCount(bus),
+                    motor::MotorBase::registeredMotorCount(bus),
+                    motor::MotorBase::registeredCallbackCount(bus),
+                    motor::MotorBase::rxSeen(bus) ? 1U : 0U,
+                    motor::MotorBase::txGuardLeftMs(bus),
                     d.tx_ok, d.tx_fail, d.rx_irq, d.rx_msg, d.rx_unknown,
                     d.lec, d.bus_off, d.tx_error_cnt, d.rx_error_cnt);
         }
@@ -107,7 +259,7 @@ namespace shell_system
         osDelay(1000U);
 
         unsigned number = 0;
-        log_inf("CAN 速率（清零后 1 s 计数 = 帧/秒）:");
+        log_inf("CAN rate (1 s window after reset):");
         for (auto* bus : buses)
         {
             const auto d = motor::MotorBase::snapshotCanBusDiag(bus);
@@ -137,6 +289,7 @@ namespace shell_system
             log_inf("[Buzzer] times must be 1..15 and duration 1..511 ms");
             return;
         }
+        chassis_cmd::noteAlarmSource(4);
         const auto status = cmd::push(BuzzerCmd{
             .tone     = static_cast<std::uint16_t>(tone),
             .times    = static_cast<std::uint16_t>(times),

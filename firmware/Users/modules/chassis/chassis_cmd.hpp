@@ -82,6 +82,21 @@ namespace chassis_cmd
     void clearEmergencyStop();
     [[nodiscard]] bool isEmergencyStopped();
 
+    // 台架模式：打开后 chassis_remote::step() 直接让路，让 bench 命令
+    // （motor / motor_vel / motor_stop）在遥控在线时也能生效。
+    // 用于 SC5 堵转/空转电流扫描等台架实验。默认关闭。
+    void setBenchOverride(bool on);
+    [[nodiscard]] bool benchOverride();
+
+    // SC6：DATA[2] 跟随裁判上限（只降不升，min(裁判, 本队硬上限)）。
+    // 默认打开。关闭后 DATA[2] 完全由 cap_set 手动控制。
+    void setRefLimitEnabled(bool on);
+    [[nodiscard]] bool refLimitEnabled();
+
+    // SC6 压测：模拟裁判上限（0 = 关闭）。非 0 时 DATA[2] 守卫改用该值。
+    void setRefSimW(std::uint16_t watts);
+    [[nodiscard]] std::uint16_t refSimW();
+
     // Runtime velocity-PID gains, applied by the chassis task to the driver.
     // wheel: 0..3 selects one ESC, kAllWheels applies to the whole group.
     constexpr std::uint8_t kAllWheels = 0xFF;
@@ -142,6 +157,17 @@ namespace chassis_cmd
     void setPosHold(bool on);
     [[nodiscard]] bool posHold();
 
+    // 报警声总开关（buzzer on|off，默认 ON）。只静音蜂鸣，保护动作不受影响。
+    void setAlarmSound(bool on);
+    [[nodiscard]] bool alarmSound();
+
+    // 蜂鸣来源诊断：哪个模块最后一次往蜂鸣队列塞了命令、一共塞了多少次。
+    // 1 = fault 2 = supercap 3 = melody(遥控) 4 = shell
+    void noteAlarmSource(std::uint8_t source);
+    [[nodiscard]] std::uint8_t lastAlarmSource();
+    [[nodiscard]] std::uint32_t alarmPushCount();
+    [[nodiscard]] const char* alarmSourceName(std::uint8_t source);
+
     // 航向补偿是否跟随档位（默认 ON：只有 S 档自动开）。关掉后由 yaw_switch 决定
     void setYawFollow(bool on);
     [[nodiscard]] bool yawFollow();
@@ -153,6 +179,7 @@ namespace chassis_cmd
         constant = 0,
         sine     = 1,
         bias     = 2,
+        fusion   = 3,
     };
 
     struct SpinTuning
@@ -161,6 +188,7 @@ namespace chassis_cmd
         float rate_rad_s{chassis_def::kSpinRateRadS};   // 恒速值 / bias 的直流分量
         float amp_rad_s{chassis_def::kSpinSineAmpRadS};
         float freq_hz{chassis_def::kSpinSineFreqHz};
+        float fusion_scale{1.0f};
     };
 
     void setSpin(const SpinTuning& tuning);

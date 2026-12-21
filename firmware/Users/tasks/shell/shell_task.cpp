@@ -27,6 +27,11 @@ namespace
         // 系统 / 硬件
         windshell::make_command<cmd_sys_info>   ("info",         "info"),
         windshell::make_command<cmd_imu>         ("imu",          "imu"),
+        windshell::make_command<cmd_imu_cal>     ("imu_cal",      "imu_cal  (re-zero gyro bias, must be still)"),
+        windshell::make_command<cmd_vofa>        ("vofa",         "vofa on|power|off (23ch, shared UART)"),
+        windshell::make_command<cmd_referee>     ("referee",      "referee  (PM02 User port status)"),
+        windshell::make_command<cmd_ui>          ("ui",           "ui on|off|test  (custom UI dashboard)"),
+        windshell::make_command<cmd_ui_stat>     ("ui_stat",      "ui_stat  (UI USART1 TX diagnosis)"),
         windshell::make_command<cmd_can_diag>    ("can_diag",     "can_diag"),
         windshell::make_command<cmd_can_rate>    ("can_rate",     "can_rate  (reset counters, measure 1 s)"),
         windshell::make_command<cmd_power_status>("power_status", "power_status"),
@@ -57,6 +62,13 @@ namespace
         windshell::make_command<cmd_stop>        ("stop",         "stop (emergency stop)"),
         windshell::make_command<cmd_estop>        ("estop",        "estop"),
         windshell::make_command<cmd_resume>       ("resume",       "resume"),
+        windshell::make_command<cmd_bench>        ("bench",        "bench on|off (bypass remote for bench commands)"),
+        windshell::make_command<cmd_pwr_outer>    ("outer",        "outer on|off (SC5 slow PI trim)"),
+        windshell::make_command<cmd_pwr_outer_gain>("outer_gain",  "outer_gain <kp> <ki>"),
+        windshell::make_command<cmd_pwr_outer_stat>("outer_stat",  "outer_stat (SC5 outer loop diagnosis)"),
+        windshell::make_command<cmd_cap_ref>      ("cap_ref",      "cap_ref on|off (SC6 referee limit sync)"),
+        windshell::make_command<cmd_cap_ref_stat> ("cap_ref_stat", "cap_ref_stat (referee limit sync status)"),
+        windshell::make_command<cmd_ref_sim>      ("ref_sim",      "ref_sim <0..255> (simulate referee limit, 0=off)"),
         // PID / 限幅
         windshell::make_command<cmd_pid>          ("pid",          "pid <esc 0-4> <kp> <ki> <kd>"),
         windshell::make_command<cmd_speed_pid>    ("speed_pid",    "speed_pid <esc 0-4> <kp> <ki> <kd>"),
@@ -75,9 +87,23 @@ namespace
         windshell::make_command<cmd_yaw_follow>   ("yaw_follow",   "yaw_follow on|off  (heading hold follows the S switch)"),
         // 小陀螺波形
         windshell::make_command<cmd_spin>         ("spin",         "spin  (show spin waveform state)"),
-        windshell::make_command<cmd_spin_wave>    ("spin_wave",    "spin_wave const|sine|bias"),
+        windshell::make_command<cmd_spin_wave>    ("spin_wave",    "spin_wave const|sine|bias|fusion"),
         windshell::make_command<cmd_spin_rate>    ("spin_rate",    "spin_rate <rad_per_s>"),
+        windshell::make_command<cmd_spin_fusion>  ("spin_fusion",  "spin_fusion <amp_rad_s> <time_scale>"),
         windshell::make_command<cmd_spin_sine>    ("spin_sine",    "spin_sine <amp_rad_s> <freq_hz>"),
+        // 超电（FDCAN2）
+        windshell::make_command<cmd_cap>              ("cap",          "cap  (supercap status)"),
+        windshell::make_command<cmd_cap_set>          ("cap_set",      "cap_set <en 0|1> <limit_w>  (DATA[2] = referee limit)"),
+        windshell::make_command<cmd_cap_power>        ("cap_power",    "cap_power <watts>  (MANUAL P_target, NOT DATA[2])"),
+        windshell::make_command<cmd_cap_auto>         ("cap_auto",     "cap_auto on|off  (P_target = DATA[2] + boost)"),
+        windshell::make_command<cmd_cap_gear>         ("cap_gear",     "cap_gear on|off  (boost gear, also pause btn)"),
+        windshell::make_command<cmd_cap_boost>        ("cap_boost",    "cap_boost <watts>  (boost amount, default 30)"),
+        windshell::make_command<cmd_cap_power_status> ("cap_pwr_stat", "cap_pwr_stat  (last power limiter cycle snapshot)"),
+        windshell::make_command<cmd_cap_diag>       ("cap_diag",     "cap_diag  (supercap + safety layer, read-only)"),
+        windshell::make_command<cmd_cap_alarm>        ("cap_alarm",    "cap_alarm on|off  (beep every 2 s while offline)"),
+        windshell::make_command<cmd_buzzer>       ("sound",        "sound on|off  (mute all automatic alarms)"),
+        windshell::make_command<cmd_buzz>         ("buzz",         "buzz  (buzzer queue and last alarm source)"),
+        windshell::make_command<cmd_island>       ("island",       "island  (show island motor status)"),
         // ---- 机械臂组在此行下方追加 cmd 条目 ----
     };
 
@@ -118,6 +144,7 @@ extern "C" void StartShellTask(void*)
             osThreadExit();
         }
         shell.feed(std::string_view(batch.data, result.bytes_fed));
+        log_service();
         osDelay(1);
     }
 }

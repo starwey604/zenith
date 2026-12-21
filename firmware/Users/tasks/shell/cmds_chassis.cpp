@@ -7,8 +7,13 @@
 #include "chassis_def.hpp"
 #include "cmd_queue.hpp"
 #include "cmsis_os2.h"
+#include "fdcan.h"
+#include "island.hpp"
 #include "logging.h"
+#include "main.h"
+#include "power_outer.hpp"
 #include "state.hpp"
+#include "supercap.hpp"
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -126,7 +131,7 @@ namespace shell_chassis
                     static_cast<double>(cs.spin_omega),
                     static_cast<double>(cs.spin_cap),
                     (sw == chassis_cmd::SpinWave::constant) ? "const"
-                        : (sw == chassis_cmd::SpinWave::sine) ? "sine" : "bias");
+                        : (sw == chassis_cmd::SpinWave::sine) ? "sine" : (sw == chassis_cmd::SpinWave::fusion ? "fusion" : "bias"));
         }
 
         const auto req = chassis_cmd::poll();
@@ -163,9 +168,12 @@ namespace shell_chassis
     void cmd_motor(int esc, int milliamps)
     {
         if (esc < 1 || esc > 4) { log_err("[motor] esc must be 1..4"); return; }
-        if (milliamps < -1000 || milliamps > 1000)
+        if (milliamps < -10000 || milliamps > 10000)
         {
-            log_err("[motor] |milliamps| must be <= 1000 for bench testing");
+            // 台架用：SC5 堵转实验需要 2~8 A 才能把功率信号拉到可测范围
+            // （1 A 时四轮合计只有约 0.3 W，低于超电 1 W 的量化精度）。
+            // C620 额定 20 A，10 A 上限对短时台架试验是安全的。
+            log_err("[motor] |milliamps| must be <= 10000 for bench testing");
             return;
         }
         if (chassis_cmd::isEmergencyStopped())
@@ -262,9 +270,118 @@ namespace shell_chassis
         log_inf("[resume] emergency stop cleared; use motor/motor_vel to drive again");
     }
 
-    void cmd_speed_limits(int esc, float integral_limit, float max_output)
+    // 台架模式：遥控在线时也让 bench 命令生效（SC5 堵转/空转实验用）
+    void cmd_bench(std::string_view mode)    {
+        if (mode == "on")
+        {
+            chassis_cmd::setBenchOverride(true);
+            log_wrn("[bench] ON: remote ignored, motor/motor_vel commands take effect");
+        }
+        else if (mode == "off")
+        {
+            chassis_cmd::setBenchOverride(false);
+            log_inf("[bench] OFF: remote control restored");
+        }
+        else
+        {
+            log_err("[bench] usage: bench on | off");
+        }
+    }
+
+    // ---- SC5 慢速外环 -------------------------------------------------------
+    void cmd_pwr_outer(std::string_view mode)
     {
-        if (esc < 0 || esc > 4) { log_err("[speed_limits] esc must be 0..4"); return; }
+        if (mode == "on")
+        {
+            power_outer::setEnabled(true);
+            log_inf("[outer] ON: slow PI trims P_target by measured cap power (limit +-15 W)");
+        }
+        else if (mode == "off")
+        {
+            power_outer::setEnabled(false);
+            log_inf("[outer] OFF: pure model feed-forward");
+        }
+        else
+        {
+            log_err("[outer] usage: outer on | off");
+            return;
+        }
+        const auto d = power_outer::diag();
+        log_inf("[outer] trim=%.2f W  err=%.2f W  filtered=%.1f W  kp=%.3f ki=%.4f",
+                static_cast<double>(d.trim_w), static_cast<double>(d.error_w),
+                static_cast<double>(d.filtered_w),
+                static_cast<double>(power_outer::kp()),
+                static_cast<double>(power_outer::ki()));
+    }
+
+    void cmd_pwr_outer_gain(float kp, float ki)
+    {
+        power_outer::setGains(kp, ki);
+        log_inf("[outer] gains kp=%.3f ki=%.4f",
+                static_cast<double>(power_outer::kp()),
+                static_cast<double>(power_outer::ki()));
+    }
+
+    void cmd_pwr_outer_stat()
+    {
+        const auto d = power_outer::diag();
+        log_inf("[outer] %s  trim=%+.2f W  err=%+.2f W  filtered=%.1f W  valid=%u",
+                power_outer::enabled() ? "ON" : "OFF",
+                static_cast<double>(d.trim_w), static_cast<double>(d.error_w),
+                static_cast<double>(d.filtered_w), d.valid ? 1U : 0U);
+    }
+
+    // SC6：裁判功率上限同步开关 + 状态查询
+    void cmd_cap_ref(std::string_view mode)
+    {
+        if (mode == "on")
+        {
+            chassis_cmd::setRefLimitEnabled(true);
+            log_inf("[cap_ref] ON: DATA[2] = min(referee, %u W), only lowers",
+                    static_cast<unsigned>(chassis_def::kTeamChassisLimitW));
+        }
+        else if (mode == "off")
+        {
+            chassis_cmd::setRefLimitEnabled(false);
+            log_inf("[cap_ref] OFF: DATA[2] follows cap_set only");
+        }
+        else
+        {
+            log_err("[cap_ref] usage: cap_ref on | off   (status: cap_ref_stat)");
+        }
+    }
+
+    void cmd_cap_ref_stat()
+    {
+        const auto ref = state::get<RefereeState>();
+        const std::uint16_t sim = chassis_cmd::refSimW();
+        log_inf("[cap_ref] %s  referee=%s limit=%u W  sim=%u W  team_cap=%u W  DATA[2]=%u W",
+                chassis_cmd::refLimitEnabled() ? "ON" : "OFF",
+                ref.online ? "online" : "offline",
+                static_cast<unsigned>(ref.chassis_power_limit_w),
+                static_cast<unsigned>(sim),
+                static_cast<unsigned>(chassis_def::kTeamChassisLimitW),
+                static_cast<unsigned>(supercap::powerLimit()));
+    }
+
+    // SC6 压测 (e)：模拟裁判上限跳变。ref_sim <W>，ref_sim 0 关闭
+    void cmd_ref_sim(int watts)
+    {
+        if (watts < 0 || watts > 255)
+        {
+            log_err("[ref_sim] usage: ref_sim <0..255>  (0 = off)");
+            return;
+        }
+        chassis_cmd::setRefSimW(static_cast<std::uint16_t>(watts));
+        if (watts == 0)
+            log_inf("[ref_sim] OFF: back to real referee limit");
+        else
+            log_inf("[ref_sim] simulating referee limit %d W (clamped to team cap)",
+                    watts);
+    }
+
+    void cmd_speed_limits(int esc, float integral_limit, float max_output)
+    {        if (esc < 0 || esc > 4) { log_err("[speed_limits] esc must be 0..4"); return; }
         if (integral_limit < 0.0f || integral_limit > 100.0f)
         {
             log_err("[speed_limits] integral_limit must be 0..100");
@@ -501,8 +618,8 @@ namespace shell_chassis
 
     void cmd_poshold(std::string_view arg)
     {
-        if      (arg == "on")  { chassis_cmd::setPosHold(true);  log_inf("[poshold] ON (松手后按里程计回位)"); }
-        else if (arg == "off") { chassis_cmd::setPosHold(false); log_inf("[poshold] OFF (松手不再回位)"); }
+        if      (arg == "on")  { chassis_cmd::setPosHold(true);  log_inf("[poshold] ON (return to the hold point)"); }
+        else if (arg == "off") { chassis_cmd::setPosHold(false); log_inf("[poshold] OFF (no return)"); }
         else log_err("[poshold] use: poshold on | off");
     }
 
@@ -511,12 +628,12 @@ namespace shell_chassis
         if (arg == "on")
         {
             chassis_cmd::setYawFollow(true);
-            log_inf("[yaw_follow] ON（档位决定补偿：S 档自动开）");
+            log_inf("[yaw_follow] ON (heading hold follows the S switch)");
         }
         else if (arg == "off")
         {
             chassis_cmd::setYawFollow(false);
-            log_inf("[yaw_follow] OFF（档位不再覆盖，用 yaw_switch 手动开关）");
+            log_inf("[yaw_follow] OFF (use yaw_switch manually)");
         }
         else
         {
@@ -532,6 +649,7 @@ namespace shell_chassis
             {
             case chassis_cmd::SpinWave::constant: return "const";
             case chassis_cmd::SpinWave::sine:     return "sine";
+            case chassis_cmd::SpinWave::fusion:   return "fusion";
             default:                              return "bias";
             }
         }
@@ -557,7 +675,7 @@ namespace shell_chassis
             min_w = 0.0f;
             max_w = t.amp_rad_s;
         }
-        else if (t.wave == chassis_cmd::SpinWave::bias)
+        else if (t.wave == chassis_cmd::SpinWave::bias || t.wave == chassis_cmd::SpinWave::fusion)
         {
             min_w = t.rate_rad_s;
             max_w = t.rate_rad_s + t.amp_rad_s;
@@ -567,12 +685,17 @@ namespace shell_chassis
         const float min_wheel = spin_util::peakWheelRadS(min_w);
         const bool  over      = max_wheel > chassis_def::kMaxWheelRadS;
 
-        log_inf("spin: wave=%s  rate=%.2f  amp=%.2f rad/s  freq=%.2f Hz",
+        if (t.wave == chassis_cmd::SpinWave::fusion)
+            log_inf("spin: wave=fusion rate=%.2f amp=%.2f rad/s scale=%.2fx",
+                    static_cast<double>(t.rate_rad_s), static_cast<double>(t.amp_rad_s),
+                    static_cast<double>(t.fusion_scale));
+        else
+            log_inf("spin: wave=%s  rate=%.2f  amp=%.2f rad/s  freq=%.2f Hz",
                 spin_util::waveName(t.wave),
                 static_cast<double>(t.rate_rad_s),
                 static_cast<double>(t.amp_rad_s),
                 static_cast<double>(t.freq_hz));
-        log_inf("  ω=%.2f..%.2f rad/s -> 轮速 %.1f..%.1f（上限 %.0f，峰值占 %u%%）%s",
+        log_inf("  omega=%.2f..%.2f rad/s -> wheel %.1f..%.1f (max %.0f, peak %u%%)%s",
                 static_cast<double>(min_w), static_cast<double>(max_w),
                 static_cast<double>(min_wheel), static_cast<double>(max_wheel),
                 static_cast<double>(chassis_def::kMaxWheelRadS),
@@ -582,14 +705,17 @@ namespace shell_chassis
         switch (t.wave)
         {
         case chassis_cmd::SpinWave::sine:
-            log_inf("  sine: ω 周期性过零 —— 每周期都有一段停住的窗口，容易被瞄");
+            log_inf("  sine: omega crosses zero every cycle -> brief stop window");
+            break;
+        case chassis_cmd::SpinWave::fusion:
+            log_inf("  fusion: weights 8/5/2, period %.2f s", 62.831853 / t.fusion_scale);
             break;
         case chassis_cmd::SpinWave::bias:
-            log_inf("  bias: 下限=rate，不会出现慢速波谷（最慢 %.1f rad/s）",
+            log_inf("  bias: floor=rate, no slow trough (min %.1f rad/s)",
                     static_cast<double>(t.rate_rad_s));
             break;
         default:
-            log_inf("  const: 恒定 %.2f rad/s", static_cast<double>(t.rate_rad_s));
+            log_inf("  const: %.2f rad/s", static_cast<double>(t.rate_rad_s));
             break;
         }
 
@@ -604,7 +730,7 @@ namespace shell_chassis
             chassis_def::kRemoteMaxLinearMps / chassis_def::kWheelRadiusM;
         const float scale_full_stick =
             (needed_full_stick > budget) ? (budget / needed_full_stick) : 1.0f;
-        log_inf("  平移让路: 先收窄起伏→再降速，下限 %.1f rad/s"
+        log_inf("  translate: shrink ripple first, then slow down; floor %.1f rad/s"
                 "（满杆平移时预算上限 %.2f rad/s，被下限兜住→整体缩放 %u%%）",
                 static_cast<double>(chassis_def::kSpinMinRadS),
                 static_cast<double>(cap_full_stick),
@@ -616,10 +742,11 @@ namespace shell_chassis
         auto t = chassis_cmd::spin();
         if      (arg == "const") t.wave = chassis_cmd::SpinWave::constant;
         else if (arg == "sine")  t.wave = chassis_cmd::SpinWave::sine;
+        else if (arg == "fusion") t.wave = chassis_cmd::SpinWave::fusion;
         else if (arg == "bias")  t.wave = chassis_cmd::SpinWave::bias;
         else
         {
-            log_err("[spin_wave] use: spin_wave const | sine | bias");
+            log_err("[spin_wave] use: spin_wave const | sine | bias | fusion");
             return;
         }
         chassis_cmd::setSpin(t);
@@ -628,7 +755,7 @@ namespace shell_chassis
 
     void cmd_spin_rate(float rad_s)
     {
-        if (rad_s < 0.0f || rad_s > 7.0f)
+        if (!(rad_s >= 0.0f && rad_s <= 7.0f))
         {
             log_err("[spin_rate] rate must be within 0..7 rad/s");
             return;
@@ -637,21 +764,36 @@ namespace shell_chassis
         t.rate_rad_s = rad_s;
         chassis_cmd::setSpin(t);
         const float peak = spin_util::peakWheelRadS(rad_s + t.amp_rad_s);
-        log_inf("[spin_rate] 下限 %.2f rad/s，峰值轮速 %.1f rad/s（%u%%）%s",
+        log_inf("[spin_rate] floor %.2f rad/s, peak wheel %.1f rad/s (%u%%)%s",
                 static_cast<double>(rad_s),
                 static_cast<double>(peak),
                 static_cast<unsigned>(100.0f * peak / chassis_def::kMaxWheelRadS),
                 (peak > chassis_def::kMaxWheelRadS) ? " ← 超限会等比缩放" : "");
     }
 
+    void cmd_spin_fusion(float amp, float scale)
+    {
+        if (!(amp >= 0.0f && amp <= 4.0f && scale >= 0.1f && scale <= 5.0f))
+        {
+            log_err("[spin_fusion] amp 0..4 rad/s, scale 0.1..5");
+            return;
+        }
+        auto t = chassis_cmd::spin();
+        t.amp_rad_s = amp;
+        t.fusion_scale = scale;
+        chassis_cmd::setSpin(t);
+        log_inf("[spin_fusion] amp=%.2f rad/s scale=%.2fx",
+                static_cast<double>(amp), static_cast<double>(scale));
+    }
+
     void cmd_spin_sine(float amp, float freq)
     {
-        if (amp < 0.0f || amp > 4.0f)
+        if (!(amp >= 0.0f && amp <= 4.0f))
         {
             log_err("[spin_sine] amp must be within 0..4 rad/s");
             return;
         }
-        if (freq < 0.05f || freq > 3.0f)
+        if (!(freq >= 0.05f && freq <= 3.0f))
         {
             log_err("[spin_sine] freq must be within 0.05..3 Hz");
             return;
@@ -660,9 +802,234 @@ namespace shell_chassis
         t.amp_rad_s = amp;
         t.freq_hz   = freq;
         chassis_cmd::setSpin(t);
-        log_inf("[spin_sine] amp=%.2f rad/s freq=%.2f Hz（峰值轮速 %.1f rad/s）",
+        log_inf("[spin_sine] amp=%.2f rad/s freq=%.2f Hz (peak wheel %.1f rad/s)",
                 static_cast<double>(amp), static_cast<double>(freq),
                 static_cast<double>(spin_util::peakWheelRadS(t.rate_rad_s + amp)));
+    }
+
+    // ---------------------------------------------------------------- 超电（SC2）
+    void cmd_cap()
+    {
+        const auto s = state::get<SuperCapState>();
+        const auto age_ms = s.last_rx_ms == 0U ? 0U : HAL_GetTick() - s.last_rx_ms;
+        log_inf("cap %s  available=%d  status=0x%02X  energy=%u%%",
+                s.online ? "ONLINE" : "OFFLINE", s.available ? 1 : 0,
+                static_cast<unsigned>(s.status_code), static_cast<unsigned>(s.energy_pct));
+        log_inf("  motor_power=%u W  vbat=%.1f V  chassis_power=%u W",
+                static_cast<unsigned>(s.motor_power_w),
+                static_cast<double>(s.vbat_v),
+                static_cast<unsigned>(s.chassis_power_w));
+        log_inf("  rx=%lu  tx=%lu  age=%lu ms  cmd: en=%u limit=%u W",
+                static_cast<unsigned long>(s.rx_count),
+                static_cast<unsigned long>(s.tx_count),
+                static_cast<unsigned long>(age_ms),
+                static_cast<unsigned>(s.tx_enable),
+                static_cast<unsigned>(s.tx_power_limit_w));
+        log_inf("  link: max_gap=%lu ms  losses=%lu (gap>200ms since boot)",
+                static_cast<unsigned long>(s.max_gap_ms),
+                static_cast<unsigned long>(s.loss_count));
+        log_inf("  raw: %02X %02X %02X %02X %02X %02X %02X %02X",
+                s.raw[0], s.raw[1], s.raw[2], s.raw[3],
+                s.raw[4], s.raw[5], s.raw[6], s.raw[7]);
+        log_inf("  alarm: %s (beep every 2 s while offline)",
+                supercap::alarmEnabled() ? "ON" : "OFF");
+        if (s.tx_enable == 0)
+            log_inf("  supercap disabled: boost inhibited");
+    }
+
+    void cmd_cap_set(int en, int limit_w)
+    {
+        if (en != 0 && en != 1)
+        {
+            log_err("[cap_set] use: cap_set <en 0|1> <limit_w>");
+            return;
+        }
+        if (limit_w < 0 || limit_w > 255)
+        {
+            log_err("[cap_set] limit must be within 0..255 W");
+            return;
+        }
+        supercap::setCommand(en == 1, static_cast<std::uint8_t>(limit_w));
+        log_inf("[cap_set] enable=%d DATA[2]=%d W  (this is the referee limit sent to cap, NOT P_target)",
+                en, limit_w);
+    }
+
+    void cmd_cap_power(float watts)
+    {
+        // P_target 手动值。与 DATA[2] 完全分离。
+        // 注意：现在默认是自动模式（P_target = DATA[2] + 加速量），
+        // 发这条命令会自动切到手动模式；要回自动模式用 cap_auto on。
+        if (watts < 0.0f || watts > 500.0f)
+        {
+            log_err("[cap_power] range: 0..500 W  (typical: 40..150 W)");
+            return;
+        }
+        supercap::setAuto(false);
+        supercap::setPTarget(watts);
+        log_inf("[cap_power] MANUAL mode: P_target = %.1f W  (DATA[2] stays at %u W)",
+                static_cast<double>(watts),
+                static_cast<unsigned>(supercap::powerLimit()));
+    }
+
+    // 自动模式：P_target = DATA[2] + 加速量（受能量门限约束）
+    void cmd_cap_auto(std::string_view arg)
+    {
+        if (arg == "on")
+        {
+            supercap::setAuto(true);
+            log_inf("[cap_auto] ON: P_target = DATA[2] + boost = %.1f + %.1f = %.1f W",
+                    static_cast<double>(supercap::powerLimit()),
+                    static_cast<double>(supercap::effectiveBoostW()),
+                    static_cast<double>(supercap::effectivePTarget()));
+        }
+        else if (arg == "off")
+        {
+            supercap::setAuto(false);
+            log_inf("[cap_auto] OFF: manual P_target = %.1f W",
+                    static_cast<double>(supercap::pTarget()));
+        }
+        else
+        {
+            log_err("[cap_auto] usage: cap_auto on | off");
+        }
+    }
+
+    // 加速档开关（也可以按遥控的暂停键切换）
+    void cmd_cap_gear(std::string_view arg)
+    {
+        if (arg == "on" || arg == "off")
+        {
+            const bool fast = (arg == "on");
+            supercap::applyGearPreset(fast);
+            log_inf("[cap_gear] gear=%s  mode=%s  boost=%.0f W  effective=%.0f W  P_target=%.0f W  outer=%s",
+                    fast ? "FAST" : "NORMAL",
+                    supercap::autoEnabled() ? "auto" : "MANUAL",
+                    static_cast<double>(supercap::boostW()),
+                    static_cast<double>(supercap::effectiveBoostW()),
+                    static_cast<double>(supercap::effectivePTarget()),
+                    power_outer::enabled() ? "ON" : "OFF");
+        }
+        else
+        {
+            log_err("[cap_gear] usage: cap_gear on | off");
+        }
+    }
+
+    // 加速量（W）
+    void cmd_cap_boost(float watts)
+    {
+        if (watts < 0.0f || watts > 300.0f)
+        {
+            log_err("[cap_boost] range: 0..300 W  (typical 20..60 W)");
+            return;
+        }
+        supercap::setBoostW(watts);
+        log_inf("[cap_boost] boost = %.0f W  (effective now %.0f W, P_target %.0f W)",
+                static_cast<double>(watts),
+                static_cast<double>(supercap::effectiveBoostW()),
+                static_cast<double>(supercap::effectivePTarget()));
+    }
+
+    // SC6 压测排障：一行打印超电状态 + 安全层输入（只读，不改任何门限）。
+    void cmd_cap_diag()
+    {
+        const auto s = state::get<SuperCapState>();
+        const auto ref = state::get<RefereeState>();
+        const auto age_ms = s.last_rx_ms == 0U ? 0U : HAL_GetTick() - s.last_rx_ms;
+        log_inf("cap_diag online=%d avail=%d hold=%d status=0x%02X energy=%u%% "
+                "boost_en=%d boost_eff=%.1f P_target=%.1f DATA[2]=%u "
+                "ref_online=%d ref_limit=%u buf=%uJ age=%lu ms raw=%02X %02X %02X %02X %02X %02X %02X %02X",
+                s.online ? 1 : 0, s.available ? 1 : 0, s.energy_hold ? 1 : 0,
+                static_cast<unsigned>(s.status_code), static_cast<unsigned>(s.energy_pct),
+                supercap::boostEnabled() ? 1 : 0,
+                static_cast<double>(supercap::effectiveBoostW()),
+                static_cast<double>(supercap::effectivePTarget()),
+                static_cast<unsigned>(supercap::powerLimit()),
+                ref.online ? 1 : 0,
+                static_cast<unsigned>(ref.chassis_power_limit_w),
+                static_cast<unsigned>(ref.buffer_energy_j),
+                static_cast<unsigned long>(age_ms),
+                s.raw[0], s.raw[1], s.raw[2], s.raw[3], s.raw[4], s.raw[5], s.raw[6], s.raw[7]);
+    }
+
+    void cmd_cap_power_status()
+    {
+        const auto pls = state::get<PowerLimitState>();
+        const auto age = static_cast<std::uint32_t>(HAL_GetTick()) - pls.timestamp_ms;
+        log_inf("[cap_power] P_target=%.1f W  initial=%.1f W  limited=%.1f W  "
+                "scale=%.3f  limited=%s  age=%lu ms",
+                static_cast<double>(pls.p_target_w),
+                static_cast<double>(pls.p_pred_initial_w),
+                static_cast<double>(pls.p_pred_limited_w),
+                static_cast<double>(pls.scale_factor),
+                pls.was_limited ? "YES" : "no",
+                static_cast<unsigned long>(age));
+        log_inf("  mode=%s  gear=%s  ref(DATA[2])=%.0f W  boost_eff=%.0f W  energy=%.0f%%",
+                supercap::autoEnabled() ? "auto" : "MANUAL",
+                supercap::fastGear() ? "FAST" : "NORMAL",
+                static_cast<double>(pls.p_ref_w),
+                static_cast<double>(pls.boost_eff_w),
+                static_cast<double>(pls.energy_pct));
+        log_inf("  cmd_raw:     %+6.0f %+6.0f %+6.0f %+6.0f",
+                static_cast<double>(pls.cmd_raw[0]), static_cast<double>(pls.cmd_raw[1]),
+                static_cast<double>(pls.cmd_raw[2]), static_cast<double>(pls.cmd_raw[3]));
+        log_inf("  limited_raw: %+6.0f %+6.0f %+6.0f %+6.0f",
+                static_cast<double>(pls.limited_raw[0]), static_cast<double>(pls.limited_raw[1]),
+                static_cast<double>(pls.limited_raw[2]), static_cast<double>(pls.limited_raw[3]));
+    }
+
+    void cmd_cap_alarm(std::string_view arg)
+    {
+        if (arg == "on")
+        {
+            supercap::setAlarm(true);
+            log_inf("[cap_alarm] ON (beep every 2 s while offline)");
+        }
+        else if (arg == "off")
+        {
+            supercap::setAlarm(false);
+            log_inf("[cap_alarm] OFF (no beep)");
+        }
+        else
+        {
+            log_err("[cap_alarm] use: cap_alarm on | off");
+        }
+    }
+
+    void cmd_buzzer(std::string_view arg)
+    {
+        if (arg == "on")
+        {
+            chassis_cmd::setAlarmSound(true);
+            log_inf("[buzzer] ON (fault and supercap alarms beep)");
+        }
+        else if (arg == "off")
+        {
+            chassis_cmd::setAlarmSound(false);
+            log_inf("[buzzer] OFF (silent; protection still active)");
+        }
+        else
+        {
+            log_err("[buzzer] use: buzzer on | off");
+        }
+    }
+
+    void cmd_buzz()
+    {
+        const auto queued = (buzzerQueueHandle != nullptr)
+                                ? osMessageQueueGetCount(buzzerQueueHandle)
+                                : 0U;
+        log_inf("buzz: sound=%s cap_alarm=%s queue=%lu pushes=%lu last=%s",
+                chassis_cmd::alarmSound() ? "ON" : "OFF",
+                supercap::alarmEnabled() ? "ON" : "OFF",
+                static_cast<unsigned long>(queued),
+                static_cast<unsigned long>(chassis_cmd::alarmPushCount()),
+                chassis_cmd::alarmSourceName(chassis_cmd::lastAlarmSource()));
+    }
+
+    void cmd_island()
+    {
+        island::printStatus();
     }
 
 } // namespace shell_chassis
