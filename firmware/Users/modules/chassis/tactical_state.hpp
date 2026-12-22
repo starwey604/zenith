@@ -32,47 +32,22 @@ namespace zenith::tactical
         bool         referee_online;
         bool         boost_gear;      // 加速档拨杆
         bool         climb;           // 登岛请求
-        std::uint8_t energy_pct;
-        std::uint16_t buffer_energy_j;
+        bool         protected_limit;
         std::uint32_t referee_age_ms; // 距上一帧裁判数据的时间
     };
 
-    constexpr std::uint8_t  kEnergyEnterPct   = 15;
-    constexpr std::uint8_t  kEnergyExitPct    = 20;
-    constexpr std::uint16_t kBufferEnterJ     = 30;
-    constexpr std::uint16_t kBufferExitJ      = 40;
     constexpr std::uint32_t kRefereeOfflineMs = 1200;
 
-    /// 每个控制周期调用一次。内部保存滞回状态，只在单一任务里调用。
+    // Use the same hysteresis snapshot as the power policy and dashboard.
     inline State evaluate(const Input& in)
     {
-        struct Mem
-        {
-            bool low_energy{false};
-            bool low_buffer{false};
-        };
-        static Mem mem{};
-
-        // 能量滞回
-        if (!mem.low_energy && in.energy_pct < kEnergyEnterPct)
-            mem.low_energy = true;
-        else if (mem.low_energy && in.energy_pct > kEnergyExitPct)
-            mem.low_energy = false;
-
-        // 缓冲能量滞回
-        if (!mem.low_buffer && in.buffer_energy_j < kBufferEnterJ)
-            mem.low_buffer = true;
-        else if (mem.low_buffer && in.buffer_energy_j > kBufferExitJ)
-            mem.low_buffer = false;
-
         if (in.fault_safe)
             return State::FaultSafe;
         if (!in.cap_online || !in.cap_available)
             return State::CapOffline;
+        if (in.protected_limit) return State::LowEnergy;
         if (!in.referee_online || in.referee_age_ms > kRefereeOfflineMs)
             return State::RefereeOffline;
-        if (mem.low_energy || mem.low_buffer)
-            return State::LowEnergy;
         if (in.climb)
             return State::Climb;
         if (in.boost_gear)

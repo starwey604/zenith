@@ -191,6 +191,7 @@ extern "C" void StartInsTask(void* argument)
         g_mahony.getEulerAngle(pitch, roll, yaw);
         s.euler_angle = {pitch, roll, yaw};
 
+        s.sample_ms = HAL_GetTick();
         state::write(s);
 
         osDelay(1);

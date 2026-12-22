@@ -900,18 +900,32 @@ namespace shell_chassis
         if (arg == "on" || arg == "off")
         {
             const bool fast = (arg == "on");
-            supercap::applyGearPreset(fast);
-            log_inf("[cap_gear] gear=%s  mode=%s  boost=%.0f W  effective=%.0f W  P_target=%.0f W  outer=%s",
-                    fast ? "FAST" : "NORMAL",
-                    supercap::autoEnabled() ? "auto" : "MANUAL",
-                    static_cast<double>(supercap::boostW()),
-                    static_cast<double>(supercap::effectiveBoostW()),
-                    static_cast<double>(supercap::effectivePTarget()),
-                    power_outer::enabled() ? "ON" : "OFF");
+            if (supercap::requestGear(fast))
+                log_inf("[cap_gear] requested %s; verify with cap_pwr_stat", fast ? "FAST" : "NORMAL");
+            else
+                log_wrn("[cap_gear] shift rejected: check drive, power protection or pending request");
         }
         else
         {
             log_err("[cap_gear] usage: cap_gear on | off");
+        }
+    }
+
+    void cmd_cap_gear_force(std::string_view arg)
+    {
+        if (arg == "on" || arg == "off")
+        {
+            const bool on = (arg == "on");
+            if (supercap::setForceFastGear(on))
+                log_wrn("[cap_gear_force] requested %s; check cap_pwr_stat",
+                        on ? "FAST TEST (NO WHEEL POWER LIMIT)" : "NORMAL");
+            else
+                log_wrn("[cap_gear_force] rejected: stopped=%d enabled=%d; check drive, referee and cap_diag",
+                        supercap::driveStopped(), supercap::enabled());
+        }
+        else
+        {
+            log_err("[cap_gear_force] usage: cap_gear_force on | off");
         }
     }
 
@@ -956,17 +970,20 @@ namespace shell_chassis
     {
         const auto pls = state::get<PowerLimitState>();
         const auto age = static_cast<std::uint32_t>(HAL_GetTick()) - pls.timestamp_ms;
-        log_inf("[cap_power] P_target=%.1f W  initial=%.1f W  limited=%.1f W  "
+        log_inf("[cap_power] wheel_limit=%s %s=%.1f W  initial=%.1f W  limited=%.1f W  "
                 "scale=%.3f  limited=%s  age=%lu ms",
+                pls.test_unlimited ? "BYPASS(TEST)" : "NORMAL",
+                pls.test_unlimited ? "reference_only" : "P_target",
                 static_cast<double>(pls.p_target_w),
                 static_cast<double>(pls.p_pred_initial_w),
                 static_cast<double>(pls.p_pred_limited_w),
                 static_cast<double>(pls.scale_factor),
                 pls.was_limited ? "YES" : "no",
                 static_cast<unsigned long>(age));
-        log_inf("  mode=%s  gear=%s  ref(DATA[2])=%.0f W  boost_eff=%.0f W  energy=%.0f%%",
+        log_inf("  mode=%s  gear=%s  force=%s  ref(DATA[2])=%.0f W  boost_eff=%.0f W  energy=%.0f%%",
                 supercap::autoEnabled() ? "auto" : "MANUAL",
                 supercap::fastGear() ? "FAST" : "NORMAL",
+                supercap::forceFastGear() ? "ON" : "OFF",
                 static_cast<double>(pls.p_ref_w),
                 static_cast<double>(pls.boost_eff_w),
                 static_cast<double>(pls.energy_pct));

@@ -101,7 +101,7 @@ float ChassisPowerLimiter::solveCurrent(const float rotor_rpm,
 PowerLimitResult ChassisPowerLimiter::limit(
     const std::array<float, 4>& command_raw,
     const std::array<float, 4>& rotor_rpm,
-    const float max_total_power_w) const {
+    const float max_total_power_w, PowerMode mode) const {
     PowerLimitResult result{};
     std::array<float, 4> command{};
     std::array<float, 4> initial_power{};
@@ -145,7 +145,9 @@ PowerLimitResult ChassisPowerLimiter::limit(
         return result;
     }
 
-    if (result.predictedinitialpower_w <= max_total_power_w) {
+    // Keep input validation, current clamps and zero-output requests in test mode.
+    if (mode == PowerMode::TestMonitorOnly ||
+        result.predictedinitialpower_w <= max_total_power_w) {
         result.limitedrawcurrent = command;
         result.predictedlimitedpower_w = result.predictedinitialpower_w;
         return result;

@@ -97,6 +97,7 @@ namespace
         windshell::make_command<cmd_cap_power>        ("cap_power",    "cap_power <watts>  (MANUAL P_target, NOT DATA[2])"),
         windshell::make_command<cmd_cap_auto>         ("cap_auto",     "cap_auto on|off  (P_target = DATA[2] + boost)"),
         windshell::make_command<cmd_cap_gear>         ("cap_gear",     "cap_gear on|off  (boost gear, also pause btn)"),
+        windshell::make_command<cmd_cap_gear_force>   ("cap_gear_force", "cap_gear_force on|off  (TEST ONLY: NO WHEEL POWER LIMIT)"),
         windshell::make_command<cmd_cap_boost>        ("cap_boost",    "cap_boost <watts>  (boost amount, default 30)"),
         windshell::make_command<cmd_cap_power_status> ("cap_pwr_stat", "cap_pwr_stat  (last power limiter cycle snapshot)"),
         windshell::make_command<cmd_cap_diag>       ("cap_diag",     "cap_diag  (supercap + safety layer, read-only)"),

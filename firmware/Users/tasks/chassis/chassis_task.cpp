@@ -14,6 +14,7 @@
 #include "dji_m3508.hpp"
 #include "fdcan.h"
 #include "island.hpp"
+#include "island_control.hpp"
 #include "logging.h"
 #include "power_outer.hpp"
 #include "referee.hpp"
@@ -75,11 +76,11 @@ extern "C" void StartChassisTask(void*)
     DWT->CTRL  |= DWT_CTRL_CYCCNTENA_Msk;
 
     // CAN2 上有三类设备，全部注册完才 initBus（滤波器范围在那时固化）：
-    //   底盘 0x201..0x204（wheels[] 已在上方构造）→ 登岛 0x205..0x208 → 超电 0x100
-    if (!island::init())
-        log_err("[chassis] island init failed (0x205..0x208 not registered)");
+    // Register mandatory channels before optional island feedback.
     if (!supercap::init())
         log_err("[chassis] supercap init failed (0x100 not registered)");
+    if (!island::init())
+        log_err("[chassis] island RX configuration error, see island");
 
     if (!motor::MotorBase::initBus(&hfdcan2))
     {
@@ -130,6 +131,7 @@ extern "C" void StartChassisTask(void*)
             for (auto& wheel : wheels) wheel.disable();
             DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
             chassis_remote::disarm(remote_state, yaw_comp);
+            supercap::setDriveStopped(true);
             island::stopAll();
             island::poll(dt_s);
         }
@@ -181,7 +183,13 @@ extern "C" void StartChassisTask(void*)
         }
 
         // Apply a newly received referee limit before queuing the next 0x001.
-        supercap::poll(now_ms);
+        const bool drive_ready = remote_state.gate.stage == chassis_remote::DriveGate::Stage::ready &&
+                                 !chassis_cmd::benchOverride() && !stopped;
+        supercap::poll(now_ms, drive_ready);
+        static float p_target_slew_w = 60.0f;
+        // Clear any old fast budget even when disarmed or waiting for a fresh remote.
+        if (supercap::gearProtected() || supercap::driveStopped())
+            p_target_slew_w = std::min(p_target_slew_w, supercap::powerDecision().target_w);
 
         // 超电失联报警：**曾经连上过**、且连续 800 ms 收不到 0x100 才报警。
         // 两个防抖都很关键（之前都会导致"一直响"）：
@@ -324,8 +332,9 @@ extern "C" void StartChassisTask(void*)
         if (chassis_fault::step(fault_monitor, wheels, snapshot, now_ms))
         {
             chassis_remote::disarm(remote_state, yaw_comp);
+            supercap::setDriveStopped(true);
             island::stopAll();
-            island::poll(dt_s);   // must run so the 0x1FF group sends a zero-current frame
+            island::poll(dt_s);
             DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
             frame_sync();
             continue;
@@ -346,8 +355,7 @@ extern "C" void StartChassisTask(void*)
             tin.boost_gear = supercap::fastGear();
             snapshot.island_active = island::active();
             tin.climb = snapshot.island_active && island::onlineMask() != 0U;
-            tin.energy_pct = cap_st.energy_pct;
-            tin.buffer_energy_j = ref_st.buffer_energy_j;
+            tin.protected_limit = supercap::gearProtected();
             tin.referee_age_ms = ref_st.online ? ref_st.robot_status_age_ms : 0xFFFFFFFFU;
             const auto now_state = zenith::tactical::evaluate(tin);
             if (now_state != s_prev)
@@ -355,8 +363,8 @@ extern "C" void StartChassisTask(void*)
                 log_inf("[tactical] %s -> %s (energy=%u%% buf=%uJ cap=%u ref=%u)",
                         zenith::tactical::name(s_prev),
                         zenith::tactical::name(now_state),
-                        static_cast<unsigned>(tin.energy_pct),
-                        static_cast<unsigned>(tin.buffer_energy_j),
+                        static_cast<unsigned>(cap_st.energy_pct),
+                        static_cast<unsigned>(ref_st.buffer_energy_j),
                         tin.cap_online ? 1U : 0U, tin.referee_online ? 1U : 0U);
                 s_prev = now_state;
             }
@@ -364,6 +372,7 @@ extern "C" void StartChassisTask(void*)
         }
 
         // ---- 遥控/键鼠输入、位置保持、单轮保持 ----------------------------
+        snapshot.fast_gear = supercap::fastGear();
         WheelSpeeds wheel_targets{};
         bool drive_all = false;
         if (chassis_remote::step(remote_state, wheels, solver,
@@ -372,7 +381,8 @@ extern "C" void StartChassisTask(void*)
                                   wheel_targets, drive_all))
         {
             // chassis_remote 已完成 state::write + flushBus
-            // 进入锁定/保护态时登岛机构也必须立刻卸力（否则 ESC5..8 保持上次电流）
+            remote_state.climb = {};
+            remote_state.keyboard = {};
             island::stopAll();
             island::poll(dt_s);
             // 这条路径不走功率限制器，但**仍要发布功率状态**，否则
@@ -411,18 +421,19 @@ extern "C" void StartChassisTask(void*)
         PowerLimitState pls{};
         // Slew the local target so switching the boost gear cannot create a
         // one-cycle jump in the current limiter or in the speed-loop demand.
-        static float p_target_slew_w = 60.0f;
         const auto decision = supercap::powerDecision();
         const float requested_p_target = decision.target_w;
         constexpr float kTargetSlewWPerS = 300.0f;
         const float slew_dt = (std::isfinite(dt_s) && dt_s > 0.0f) ? dt_s : 0.0f;
         const float max_step = kTargetSlewWPerS * slew_dt;
-        // A cutoff must bypass both ramp-down and any positive PI correction.
-        if (requested_p_target <= 0.0f)
-            p_target_slew_w = 0.0f;
-        else
-            p_target_slew_w += std::clamp(requested_p_target - p_target_slew_w,
-                                         -max_step, max_step);
+        static bool previous_test = false;
+        const bool test_unlimited = drive_all && supercap::forceFastGear() && supercap::fastGear() &&
+                                    supercap::enabled() && !supercap::driveStopped();
+        // Never reuse the test preset's high budget after leaving the test.
+        if (previous_test && !test_unlimited)
+            p_target_slew_w = std::min(p_target_slew_w, requested_p_target);
+        previous_test = test_unlimited;
+        p_target_slew_w = supercap::safety::slew(p_target_slew_w, decision, max_step);
 
         // SC5 慢速外环：用超电实测功率校正模型稳态漂移（默认 OFF）。
         // motor_power_w 只有在超电在线且上报有效时才可信。
@@ -450,6 +461,7 @@ extern "C" void StartChassisTask(void*)
         // 其余分支（Shell 单轮命令）直接写电流/速度，不走限制器（调试用途，不限功）。
         if (drive_all)
         {
+            if (test_unlimited) last_was_limited = false;
             // 1. 对 4 轮运行速度 PID，只算电流、不写槽。
             std::array<float, 4> cmd_a{};
             std::array<float, 4> rotor_rpm{};
@@ -491,7 +503,10 @@ extern "C" void StartChassisTask(void*)
                 cmd_raw[i] = cmd_a[i] * kInv;
 
             const float p_target = p_target_now;
-            const auto lim = power_limiter.limit(cmd_raw, rotor_rpm, p_target);
+            using zenith::power::PowerMode;
+            const auto mode = test_unlimited ? PowerMode::TestMonitorOnly : PowerMode::Enforce;
+            const auto lim = power_limiter.limit(cmd_raw, rotor_rpm, p_target, mode);
+            pls.test_unlimited = test_unlimited && p_target > 0.0f;
 
             // 3. 写回槽位；限幅时把 PID 钳位收紧到本帧允许值，供下一帧使用。
             for (std::size_t i = 0; i < std::size(wheels); ++i)
@@ -603,6 +618,14 @@ extern "C" void StartChassisTask(void*)
         island::poll(dt_s);
 
         DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
+        if constexpr (island::kAllowTx)
+        {
+            auto climb_request = remote_state.climb.request;
+            climb_request.spinning = remote_state.sub_mode == 1 || remote_state.keyboard.spin ||
+                                     chassis_remote::spinOmegaDebug() != 0.f;
+            if (chassis_cmd::isEmergencyStopped()) island::stopAll();
+            else island::tick(HAL_GetTick(), climb_request);
+        }
         frame_sync();
     }
 }

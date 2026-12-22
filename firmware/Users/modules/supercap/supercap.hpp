@@ -19,7 +19,7 @@ namespace supercap
 
     /// 500 Hz 主循环调用：内部 5 分频 = 100 Hz 发送 0x001，并刷新 SuperCapState。
     /// 手册要求发送频率 > 10 Hz（离线后还要"1 秒内收到 10 次"才恢复），所以固定 100 Hz。
-    void poll(std::uint32_t now_ms);
+    void poll(std::uint32_t now_ms, bool drive_ready = false);
 
     /// 是否在线（内部统一用 HAL_GetTick，与 ISR 里的时间戳同一时钟域）。
     [[nodiscard]] bool isOnline(std::uint32_t timeout_ms = 200);
@@ -60,12 +60,19 @@ namespace supercap
     void setBoostW(float watts);
     [[nodiscard]] float boostW();
 
-    // SC8 档位预设（常规档 / 加速档），由 cap_gear 与暂停键统一切换：
-    //   常规档 fast=false：自动 DATA[2] + 50 W → P_target 100 W，功率闭环 ON，超电使能 ON
-    //   加速档 fast=true ：手动 P_target 300 W（有效约 196 W），开环，超电使能 ON
-    // 上电默认常规档。
+    // Only the chassis task applies presets. Shell posts a request for the next poll.
+    // Chassis task only. A safety stop cancels pending shifts until rearmed.
+    void setDriveStopped(bool stopped);
+    [[nodiscard]] bool driveStopped();
     void applyGearPreset(bool fast);
+    [[nodiscard]] bool requestGear(bool fast);
+    [[nodiscard]] bool gearProtected();
     [[nodiscard]] bool fastGear();
+
+    // Test only. Skip wheel power scaling and the safety protection target
+    // until cancelled or disarmed.
+    [[nodiscard]] bool setForceFastGear(bool on);
+    [[nodiscard]] bool forceFastGear();
 
     /// 本周期实际生效的加速量（已按能量门限折算，可能为 0）。
     [[nodiscard]] float effectiveBoostW();

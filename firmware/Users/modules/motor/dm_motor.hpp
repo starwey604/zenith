@@ -2,30 +2,10 @@
 #define INC_4PI_DM_MOTOR_HPP
 
 #include "motor_base.hpp"
+#include "dm_feedback.hpp"
 
 namespace motor
 {
-    enum class DmStatus : uint16_t
-    {
-        Disabled = 0,
-        Enabled = 1,
-        OverVoltage = 8,
-        UnderVoltage = 9,
-        OverCurrent = 0xA,
-        MosOverTemp = 0xB,
-        CoilOverTemp = 0xC,
-        CommLost = 0xD,
-        Overload = 0xE,
-    };
-
-    enum class DmMode : uint8_t
-    {
-        MIT = 1,
-        POSVEL = 2,
-        VEL = 3,
-        HYBRID = 4,
-    };
-
     struct J4310Model
     {
         static constexpr float V_MIN = -30.0f;
@@ -146,7 +126,6 @@ namespace motor
         bool clearError() const;
 
     private:
-        static constexpr float uint_to_float(int x_int, int bits, float x_min, float x_max);
         static constexpr int float_to_uint(float x, int bits, float x_min, float x_max);
 
         float m_target_speed_rad_s{};
@@ -162,14 +141,6 @@ namespace motor
         float m_kd_min{J4310Model::KD_MIN};
         float m_kd_max{J4310Model::KD_MAX};
     };
-
-    constexpr float DmMotor::uint_to_float(const int x_int, const int bits,
-                                           const float x_min, const float x_max)
-    {
-        const float span = x_max - x_min;
-        return static_cast<float>(x_int) * span /
-            static_cast<float>((1 << bits) - 1) + x_min;
-    }
 
     constexpr int DmMotor::float_to_uint(const float x, const int bits,
                                          const float x_min, const float x_max)
