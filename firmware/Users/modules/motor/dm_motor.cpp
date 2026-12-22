@@ -1,3 +1,4 @@
+#include "dm_mit.hpp"
 #include "dm_motor.hpp"
 #include "can_detail.hpp"
 
@@ -15,9 +16,9 @@ constexpr std::array<uint8_t, 8> kZeroFrameData = {0xFF, 0xFF, 0xFF, 0xFF,
 constexpr std::array<uint8_t, 8> kClearErrorFrameData = {0xFF, 0xFF, 0xFF, 0xFF,
                                                           0xFF, 0xFF, 0xFF, 0xFB};
 
-constexpr int32_t POS_BITS = 16;
-constexpr int32_t VEL_BITS = 12;
-constexpr int32_t T_BITS = 12;
+constexpr int32_t POS_BITS = motor::kDmPositionBits;
+constexpr int32_t VEL_BITS = motor::kDmVelocityBits;
+constexpr int32_t T_BITS = motor::kDmTorqueBits;
 constexpr int32_t KP_BITS = 12;
 constexpr int32_t KD_BITS = 12;
 
@@ -80,15 +81,7 @@ ITCM_FUNC bool DmMotor::sendMitFrame(const float p_des, const float v_des,
     const auto t_val =
         static_cast<uint16_t>(float_to_uint(t_ff, T_BITS, m_t_min, m_t_max));
 
-    data[0] = static_cast<uint8_t>(p_val >> 8);
-    data[1] = static_cast<uint8_t>(p_val & 0xFF);
-    data[2] = static_cast<uint8_t>(v_val >> 4);
-    data[3] = static_cast<uint8_t>(((v_val & 0x0F) << 4) | (kp_val >> 8));
-    data[4] = static_cast<uint8_t>(kp_val & 0xFF);
-    data[5] = static_cast<uint8_t>(kd_val >> 4);
-    data[6] = static_cast<uint8_t>(((kd_val & 0x0F) << 4) | (t_val >> 8));
-    data[7] = static_cast<uint8_t>(t_val & 0xFF);
-
+    packMit(data, p_val, v_val, kp_val, kd_val, t_val);
     return sendStdFrame(txStdId(), data, sizeof(data));
 }
 
@@ -146,35 +139,16 @@ bool DmMotor::setSpeedRadPerSec(const float speed_rad_s) {
 ITCM_FUNC void DmMotor::onCanRx(const uint8_t* data, uint32_t len) {
     if (data == nullptr || len < 8U) return;
 
-    const auto pos_raw = static_cast<uint16_t>((data[1] << 8) | data[2]);
-    const auto vel_raw = static_cast<uint16_t>((data[3] << 4) | (data[4] >> 4));
-    const auto tor_raw = static_cast<uint16_t>(((data[4] & 0x0FU) << 8) | data[5]);
-    const auto st = static_cast<uint8_t>((data[0] >> 4) & 0x0FU);
-
-    const float pos =
-        uint_to_float(pos_raw, POS_BITS, m_p_min, m_p_max);
-    const float vel =
-        uint_to_float(vel_raw, VEL_BITS, m_v_min, m_v_max);
-    const float tor =
-        uint_to_float(tor_raw, T_BITS, m_t_min, m_t_max);
-
-    updateFeedback(vel, 0.0F, tor, pos, pos_raw, vel_raw, tor_raw, st);
-    setStatus(st);
+    const auto raw = unpackDmFeedback(data);
+    const float pos = dmFromRaw(raw.position, POS_BITS, m_p_min, m_p_max);
+    const float vel = dmFromRaw(raw.velocity, VEL_BITS, m_v_min, m_v_max);
+    const float tor = dmFromRaw(raw.torque, T_BITS, m_t_min, m_t_max);
+    updateFeedback(vel, 0.0F, tor, pos, raw.position, raw.velocity, raw.torque, raw.status);
+    setStatus(raw.status);
 }
 
 const char* DmMotor::statusStr() const {
-    switch (static_cast<DmStatus>(status())) {
-    case DmStatus::Disabled:     return "Disabled";
-    case DmStatus::Enabled:      return "Enabled";
-    case DmStatus::OverVoltage:  return "Over Voltage";
-    case DmStatus::UnderVoltage: return "Under Voltage";
-    case DmStatus::OverCurrent:  return "Over Current";
-    case DmStatus::MosOverTemp:  return "MOS Over Temp";
-    case DmStatus::CoilOverTemp: return "Coil Over Temp";
-    case DmStatus::CommLost:     return "Comm Lost";
-    case DmStatus::Overload:     return "Overload";
-    default:                     return "Unknown";
-    }
+    return dmStatusName(static_cast<DmStatus>(status()));
 }
 
 void DmMotor::setModel(const float p_min, const float p_max,

@@ -57,6 +57,7 @@ struct ImuState
         float pitch, roll, yaw;
     } euler_angle;
 
+    uint32_t sample_ms; // HAL tick of the latest IMU sample.
     Vector3 gyro; /**< Gyroscope readings (rad/s). */
     Vector3 accel; /**< Accelerometer readings (m/s^2). */
 };
@@ -91,8 +92,25 @@ struct ChassisState
     uint32_t fault_healthy_ms;
     // SC6 战术状态（zenith::tactical::State 的数值），带优先级与滞回
     uint8_t tactical_state;
+    bool keyboard_mode, spin_mode, fast_gear, test_unlimited;
     bool island_active; // Action requested, independent of motor presence or tactical priority.
 };
+
+// Receive-only DM feedback. A stale slot retains its last measured values.
+struct IslandState
+{
+    struct Motor
+    {
+        float position_rad, speed_rad_s, torque_nm;
+        uint32_t rx_count, rejected, received_ms;
+        uint32_t loss_count;
+        uint8_t status, mos_c, rotor_c;
+    };
+    std::array<Motor, 4> motors;
+    uint8_t registered_mask, online_mask, stale_mask;
+    uint8_t fault_mask, mos_hot_mask, rotor_hot_mask;
+};
+static_assert(std::is_trivial_v<IslandState>);
 
 // The skeleton populates joint 0 only; check the online bit before using a joint.
 struct ArmState
@@ -134,6 +152,7 @@ struct SuperCapState
 {
     bool online;
     bool available;
+    bool low_energy, low_buffer;
     bool energy_hold;         // 低电量锁定（≤5% 锁，<10% 保持），供排障观测
     uint8_t status_code;
     uint8_t energy_pct;
@@ -203,6 +222,9 @@ struct PowerLimitState
     float p_pred_initial_w;     // 限制前四轮预测总功率（W）
     float p_pred_limited_w;     // 限制后四轮预测总功率（W）
     float scale_factor;         // 本周期缩放系数（1.0 = 未限）
+    bool  auto_mode, fast_gear; // Same cycle as the current and limit diagnostics.
+    bool  stopped;              // Fresh zero-output snapshot during drive inhibition.
+    bool  test_unlimited;       // P_target is diagnostic only during the wheel power test.
     bool  was_limited;          // 本周期是否触发了限幅
     std::array<float, 4> cmd_raw;     // 进入限制器前的原始电流（C620 raw）
     std::array<float, 4> limited_raw; // 限制器输出的电流（C620 raw）

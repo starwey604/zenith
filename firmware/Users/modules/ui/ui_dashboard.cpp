@@ -1,4 +1,5 @@
 #include "ui_dashboard.hpp"
+#include "ui_mode.hpp"
 
 #include "cmsis_os2.h"
 #include "FreeRTOS.h"
@@ -60,7 +61,8 @@ namespace ui_dashboard
             SuperCapState cap{};
             RefereeState ref{};
             std::int32_t angles[3]{};
-            bool climbing{}, boost{}, fault{};
+            bool climbing{}, fault{}, keyboard{}, spinning{};
+            GearDisplay gear{};
             std::uint8_t limit_w{};
             bool have_limit{};
         };
@@ -94,13 +96,14 @@ namespace ui_dashboard
             const auto imu = state::get<ImuState>();
             const auto ch = state::get<ChassisState>();
             const bool climbing = ch.island_active;
-            const bool boost = supercap::fastGear();
+            const auto gear = gearDisplay(ch.fault_active, ch.test_unlimited, ch.fast_gear);
             const auto& old = current.cap;
-            pending[Cap] |= old.online != cap.online || old.available != cap.available ||
+            pending[Cap] |= old.tx_enable != cap.tx_enable || old.online != cap.online || old.available != cap.available ||
                             old.energy_pct != cap.energy_pct || old.vbat_v != cap.vbat_v;
             pending[Motor] |= old.online != cap.online || old.motor_power_w != cap.motor_power_w;
             pending[Chassis] |= old.online != cap.online || old.chassis_power_w != cap.chassis_power_w;
-            pending[Mode] |= current.climbing != climbing || current.boost != boost;
+            pending[Mode] |= current.keyboard != ch.keyboard_mode || current.spinning != ch.spin_mode ||
+                             current.climbing != climbing || current.gear != gear;
             // Only sample DATA[2] when a new 0x001 frame has entered the CAN TX queue.
             if (cap.tx_count != old.tx_count)
             {
@@ -111,7 +114,9 @@ namespace ui_dashboard
             pending[Buffer] |= current.ref.buffer_energy_j != ref.buffer_energy_j ||
                                (current.ref.power_heat_frames == 0) != (ref.power_heat_frames == 0) ||
                                (current.ref.power_heat_age_ms >= 1000) != (ref.power_heat_age_ms >= 1000);
-            pending[Status] |= old.online != cap.online || old.available != cap.available ||
+            pending[Status] |= old.tx_enable != cap.tx_enable || old.low_energy != cap.low_energy ||
+                          old.low_buffer != cap.low_buffer || old.energy_hold != cap.energy_hold ||
+                          (old.energy_pct > 100) != (cap.energy_pct > 100) || old.online != cap.online || old.available != cap.available ||
                           current.fault != ch.fault_active;
             const auto& q = imu.quat;
             const bool ready = q.w*q.w + q.x*q.x + q.y*q.y + q.z*q.z > 0.5f;
@@ -126,8 +131,10 @@ namespace ui_dashboard
             }
             current.cap = cap;
             current.ref = ref;
+            current.keyboard = ch.keyboard_mode;
+            current.spinning = ch.spin_mode;
             current.climbing = climbing;
-            current.boost = boost;
+            current.gear = gear;
             current.fault = ch.fault_active;
         }
 
@@ -186,8 +193,8 @@ namespace ui_dashboard
                 p = appendStr(p, "ZENITH");
                 break;
             case Cap:
-                if (!cap.online || !cap.available) color = ui::kOrange;
-                p = appendStr(p, !cap.online ? "CAP OFF " : (cap.available ? "CAP ON " : "CAP NA "));
+                if (!cap.online || !cap.tx_enable || !cap.available) color = ui::kOrange;
+                p = appendStr(p, !cap.online ? "CAP OFF " : !cap.tx_enable ? "CAP DIS " : (cap.available ? "CAP ON " : "CAP NA "));
                 p = cap.online ? appendUInt(p, cap.energy_pct) : appendStr(p, "--");
                 p = appendStr(p, "% ");
                 p = appendFixed1(p, cap.online ? tenths(cap.vbat_v) : kMissing);
@@ -201,8 +208,10 @@ namespace ui_dashboard
                 *p++ = 'W';
                 break;
             case Mode:
-                p = appendStr(p, "MODE    ");
-                p = appendStr(p, current.climbing ? "ISLAND" : (current.boost ? "BOOST" : "NORM"));
+                p = appendStr(p, modePrefix(current.keyboard, current.spinning, current.climbing));
+                p = appendStr(p, gearText(current.gear));
+                color = current.gear == GearDisplay::Normal ? ui::kGreen :
+                        current.gear == GearDisplay::Boost ? ui::kYellow : ui::kOrange;
                 break;
             case Buffer:
             {
@@ -216,13 +225,11 @@ namespace ui_dashboard
                 break;
             }
             case Status:
-                if (current.fault || !cap.online || !cap.available) color = ui::kOrange;
-                if (current.fault)
-                    p = appendStr(p, "SAFE");
-                else if (!cap.online)
-                    p = appendStr(p, "CAP OFF");
-                else if (!cap.available)
-                    p = appendStr(p, "CAP NA");
+                if (const auto* reason = protectionLabel(cap, current.fault))
+                {
+                    color = ui::kOrange;
+                    p = appendStr(p, reason);
+                }
                 else
                     p = appendStr(p, "OK");
                 break;

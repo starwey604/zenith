@@ -3,6 +3,7 @@
 // 仅供 chassis_task/ 目录下的 .cpp 文件包含，不对外暴露。
 
 #include "chassis_def.hpp"
+#include "chassis_safety.hpp"
 #include "MecanumSolver.hpp"
 #include "dji_m3508.hpp"
 #include "cmd_queue.hpp"
@@ -77,15 +78,6 @@ inline WheelSpeeds cornerToWheel(const std::array<float, algo::kWheelCount>& cor
 }
 
 // ---- 故障类型 ---------------------------------------------------------------
-
-enum FaultBit : std::uint8_t
-{
-    kFaultWheelLost  = 1U << 0,
-    kFaultMotorError = 1U << 1,
-    kFaultOverTemp   = 1U << 2,
-    kFaultBusOff     = 1U << 3,
-    kFaultRemoteLost = 1U << 4,
-};
 
 struct FaultMonitor
 {

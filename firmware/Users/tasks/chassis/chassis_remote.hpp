@@ -2,7 +2,10 @@
 // 底盘遥控 / 键鼠输入处理、位置保持、单轮角度保持、登墙翻转。
 // 从 chassis_task.cpp 拆出，所有状态封装在 chassis_remote::State 中。
 
+#include "drive_gate.hpp"
 #include "chassis_helpers.hpp"
+#include "island_remote.hpp"
+#include "chassis_keyboard.hpp"
 #include "MecanumSolver.hpp"
 #include "YawCompensator.hpp"
 #include "dji_m3508.hpp"
@@ -13,41 +16,19 @@
 
 namespace chassis_remote {
 
-// C/N with no input must precede a neutral S frame after any interruption.
-struct DriveGate
-{
-    enum class Stage { wait_safe, wait_neutral, ready };
-    Stage stage = Stage::wait_neutral;
-
-    constexpr void lock() { stage = Stage::wait_safe; }
-    constexpr bool accept(bool fresh, bool drive, bool safe, bool neutral)
-    {
-        if (!fresh) { lock(); return false; }
-        if (!drive)
-        {
-            stage = safe && neutral ? Stage::wait_neutral : Stage::wait_safe;
-            return false;
-        }
-        if (stage == Stage::wait_safe) return false;
-        if (stage == Stage::wait_neutral && !neutral) return false;
-        stage = Stage::ready;
-        return true;
-    }
-};
-
 /// 跨循环持久状态（在 StartChassisTask 里声明为 static）
 struct State
 {
     // 子模式 + 拨轮分区
     int sub_mode  = 0;
     DriveGate gate{};
+    island::RemoteMode climb{};
+    island::Interlock interlock{};
     bool was_bench = false;
     std::uint32_t last_frame_ms = 0;
     int dial_zone = 1;
     // 键鼠
-    int           kb_gear          = 0;
-    bool          kb_prev_shift    = false;
-    bool          kb_prev_ctrl     = false;
+    Keyboard keyboard{};
     // 按键上升沿
     bool prev_trigger = false;
     bool prev_rbtn    = false;

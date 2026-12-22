@@ -61,7 +61,9 @@ void cmd_cap_power(float watts);
 // SC4 自动模式（默认开）：P_target = DATA[2] + 加速量。cap_auto on|off
 void cmd_cap_auto(std::string_view arg);
 // SC4 加速档开关（也可按遥控暂停键）：cap_gear on|off
-void cmd_cap_gear(std::string_view arg);
+    void cmd_cap_gear(std::string_view arg);
+    // TEST ONLY: bypass the wheel power budget and safety target derating.
+    void cmd_cap_gear_force(std::string_view arg);
 // SC4 加速量（W，默认 30）：cap_boost <watts>
 void cmd_cap_boost(float watts);
 // SC4：显示上一周期功率限制器观测量

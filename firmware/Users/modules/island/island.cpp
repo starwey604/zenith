@@ -1,336 +1,239 @@
 #include "island.hpp"
-
+#include "island_settings.hpp"
 #include "island_motor_def.hpp"
+#include "island_health.hpp"
 
-#include "dji_m3508.hpp"
+#include "fdcan.h"
 #include "logging.h"
-
-#include <cmath>
+#include "motor_base.hpp"
+#include "state.hpp"
+#include <atomic>
 
 namespace island
 {
     namespace
     {
-        using island_def::kCanBus;
-        using island_def::kEscIdLeftLeg;
-        using island_def::kEscIdLeftTrack;
-        using island_def::kEscIdRightLeg;
-        using island_def::kEscIdRightTrack;
-
-        constexpr std::size_t kCount = 4;
-
-        // 四个电机实例。槽位顺序即 0x1FF 帧内的顺序。
-        //
-        // 必须**惰性构造**（函数内静态）：文件作用域静态会在 main() 之前构造，
-        // 那时 CubeMX 还没跑，hfdcan2.Instance 仍是 nullptr，busIndex() 认不出总线，
-        // MotorBase 构造函数会静默返回——RMS 注册丢失、0x205..0x208 也不进硬件滤波。
-        struct Motors
+        using namespace island_def;
+        struct Sample
         {
-            motor::DjiM3508Motor right_track;
-            motor::DjiM3508Motor left_track;
-            motor::DjiM3508Motor left_leg;
-            motor::DjiM3508Motor right_leg;
+            motor::DmRawFeedback raw;
+            std::uint32_t received_ms, count, rejected;
         };
 
-        Motors& motors()
+        struct Receiver
         {
-            // 构造函数是 explicit，成员必须显式构造
-            static Motors m{
-                motor::DjiM3508Motor{kCanBus, {.esc_id = kEscIdRightTrack}},
-                motor::DjiM3508Motor{kCanBus, {.esc_id = kEscIdLeftTrack}},
-                motor::DjiM3508Motor{kCanBus, {.esc_id = kEscIdLeftLeg}},
-                motor::DjiM3508Motor{kCanBus, {.esc_id = kEscIdRightLeg}},
-            };
-            return m;
-        }
-
-        motor::DjiM3508Motor& wheelOf(Index which)
-        {
-            auto& m = motors();
-            switch (which)
-            {
-            case Index::rightTrack:
-                return m.right_track;
-            case Index::leftTrack:
-                return m.left_track;
-            case Index::leftLeg:
-                return m.left_leg;
-            case Index::rightLeg:
-            default:
-                return m.right_leg;
-            }
-        }
-
-        bool g_initialised = false;
-
-        // ---- 履带 ----
-        float g_track_cmd[kCount]{};
-
-        // ---- 腿关节 ----
-        struct LegState
-        {
-            float target_rad = island_def::kLegRetractedRad;
-            std::uint32_t start_ms = 0;
-            bool moving = false;
+            std::uint16_t id;
+            SeqBuf<Sample> latest;
         };
-        LegState g_leg[2]; // 0 = leftLeg, 1 = rightLeg
 
-        LegState& legStateOf(Index which)
+        std::array<Receiver, kCount> receivers{};
+        constexpr std::array<const char*, kCount> names{"RTrack", "LTrack", "LLeg", "RLeg"};
+        std::array<std::atomic<Result>, kCount> results{};
+        std::uint8_t registered{};
+        bool initialized{};
+        bool config_ok{true};
+
+        // The CAN ISR is the only writer to each raw sample.
+        void receive(void* context, const std::uint8_t* data, std::uint32_t length)
         {
-            return (which == Index::leftLeg) ? g_leg[0] : g_leg[1];
+            auto& slot = *static_cast<Receiver*>(context);
+            if (!data || length != 8 || (data[0] & 0x0FU) != slot.id)
+            {
+                slot.latest.manipulate([](Sample& s) { ++s.rejected; });
+                return;
+            }
+            slot.latest.manipulate([&](Sample& s) {
+                s.raw = motor::unpackDmFeedback(data);
+                s.received_ms = HAL_GetTick();
+                ++s.count;
+            });
         }
 
-        /// 速度死区：低于起转门槛的小目标直接归零，避免堵转积分发热。
-        float applySpeedDeadband(float target)
+        const char* description(Result result)
         {
-            constexpr float kDead = island_def::kSpeedTargetDeadband;
-            return (target > -kDead && target < kDead) ? 0.0f : target;
-        }
-
-        /// 腿关节位置环：P 控制 + 限速 + 最小爬行速度（防低速卡死）。
-        /// 返回本周期应下发的速度目标；到位或超时返回 0 并清 moving。
-        float stepLeg(Index which, float pos_rad, std::uint32_t now_ms)
-        {
-            LegState& st = legStateOf(which);
-            if (!st.moving)
-                return 0.0f;
-
-            const float err = st.target_rad - pos_rad;
-            const float abs_err = (err < 0.0f) ? -err : err;
-
-            if (abs_err < island_def::kLegPosDeadbandRad)
+            switch (result)
             {
-                st.moving = false;
-                log_inf("[island] %s leg reached %.3f rad",
-                        (which == Index::leftLeg) ? "left" : "right",
-                        static_cast<double>(pos_rad));
-                return 0.0f;
+                case Result::Listening: return "RX only";
+                case Result::Conflict: return "ID conflict";
+                case Result::BadConfig: return "invalid parameters";
+                case Result::RegistrationFailed: return "registration failed";
+                default: return "pending configuration";
             }
-
-            if (static_cast<std::uint32_t>(now_ms - st.start_ms) > island_def::kLegPosTimeoutMs)
-            {
-                st.moving = false;
-                log_wrn("[island] %s leg timeout at %.3f rad (err %.3f)",
-                        (which == Index::leftLeg) ? "left" : "right",
-                        static_cast<double>(pos_rad), static_cast<double>(err));
-                return 0.0f;
-            }
-
-            float vel = err * island_def::kLegPosKp;
-            if (vel > island_def::kLegMaxRadS)
-                vel = island_def::kLegMaxRadS;
-            if (vel < -island_def::kLegMaxRadS)
-                vel = -island_def::kLegMaxRadS;
-
-            // 最小爬行速度：M3508 + 19:1 低于约 0.6~0.8 rad/s 起转不了
-            if (vel >= 0.0f && vel < island_def::kLegCreepRadS)
-                vel = island_def::kLegCreepRadS;
-            else if (vel < 0.0f && vel > -island_def::kLegCreepRadS)
-                vel = -island_def::kLegCreepRadS;
-
-            return vel;
         }
     }
 
     bool init()
     {
-        // 先构造电机（注册 RX 0x205..0x208），必须在 MotorBase::initBus(&hfdcan2) 之前
-        // 调用：硬件滤波器范围在那时固化，晚注册的 ID 会被静默丢弃。
-        // 总线本身由底盘任务统一 initBus（CAN2 上有三个设备，只允许一个初始化者）。
-        (void)motors();
-        for (std::size_t i = 0; i < kCount; ++i)
-            wheelOf(static_cast<Index>(i)).disable();
-
-        g_leg[0].target_rad = island_def::kLegRetractedRad;
-        g_leg[1].target_rad = island_def::kLegRetractedRad;
-        g_initialised = true;
-        log_inf("[island] ready: 4 motors on FDCAN2 group 0x%03lx (IDs %u/%u/%u/%u)",
-                static_cast<unsigned long>(island_def::kTxGroupId),
-                static_cast<unsigned>(kEscIdRightTrack), static_cast<unsigned>(kEscIdLeftTrack),
-                static_cast<unsigned>(kEscIdLeftLeg), static_cast<unsigned>(kEscIdRightLeg));
-        return true;
-    }
-
-    void poll(float dt_s)
-    {
-        if (!g_initialised)
-            return;
-
-        // 没有任何登岛电机在线时，不驱动也不组帧。
-        // 否则会往一条没有应答的总线上发 0x1FF，让 CAN2（与底盘共线）反复 bus-off。
-        if (onlineMask() == 0)
-            return;
-
-        const std::uint32_t now_ms = HAL_GetTick();
-
+        if (initialized) return config_ok;
+        initialized = true;
         for (std::size_t i = 0; i < kCount; ++i)
         {
-            const auto which = static_cast<Index>(i);
-            auto& wheel = wheelOf(which);
-
-            float target = 0.0f;
-
-            if (which == Index::rightTrack || which == Index::leftTrack)
+            const auto& c = kMotors[i];
+            auto result = validate(kMotors, i);
+            if (result == Result::Listening)
             {
-                target = g_track_cmd[i];
+                receivers[i].id = c.can_id;
+                if (motor::MotorBase::registerRxCallback(&hfdcan2, *c.master_id, receive, &receivers[i]))
+                    registered |= 1U << i;
+                else
+                    result = Result::RegistrationFailed;
             }
-            else
+            results[i].store(result);
+            if (result != Result::Listening && result != Result::Pending)
             {
-                target = stepLeg(which, wheel.feedback().position_rad, now_ms);
-            }
-
-            target = applySpeedDeadband(target);
-
-            if (target == 0.0f)
-            {
-                wheel.disable();
-            }
-            else
-            {
-                wheel.enable();
-                wheel.setSpeedRadPerSec(target);
-                wheel.updateControl(dt_s);
+                config_ok = false;
+                log_err("[island] CAN2 %s id=0x%02X %s", names[i], unsigned(c.can_id), description(result));
             }
         }
-
-        // 只发自己那一组（0x1FF），0x200 由底盘独占，避免重复发送
-        static std::uint32_t s_flush_div = 0;
-        if (++s_flush_div < island_def::kFlushDiv)
-            return;
-        s_flush_div = 0;
-        motor::DjiM3508Motor::flushGroup(kCanBus, island_def::kTxGroupId);
+        poll(0.0f);
+        log_inf("[island] CAN2 RX mask=0x%X, TX %s", unsigned(registered), kAllowTx ? "gated" : "disabled");
+        return config_ok;
     }
 
-    //  履带
-    void setTrackSpeed(Index which, float rad_s)
+    void poll(float)
     {
-        if (which != Index::rightTrack && which != Index::leftTrack)
-            return;
-        if (rad_s > island_def::kTrackMaxRadS)
-            rad_s = island_def::kTrackMaxRadS;
-        if (rad_s < -island_def::kTrackMaxRadS)
-            rad_s = -island_def::kTrackMaxRadS;
-        g_track_cmd[static_cast<std::size_t>(which)] = rad_s;
-    }
-
-    void stopTracks()
-    {
-        g_track_cmd[0] = 0.0f;
-        g_track_cmd[1] = 0.0f;
-    }
-
-    float trackSpeed(Index which)
-    {
-        if (which != Index::rightTrack && which != Index::leftTrack)
-            return 0.0f;
-        return g_track_cmd[static_cast<std::size_t>(which)];
-    }
-
-    //  腿关节
-    void setLegTarget(Index which, float rad)
-    {
-        if (which != Index::leftLeg && which != Index::rightLeg)
-            return;
-
-        if (island_def::kLegSoftLimitEnable)
+        if (!registered) return;
+        // Convert outside the ISR. The chassis task owns this snapshot.
+        static IslandState snapshot{};
+        static_assert(snapshot.motors.size() == kCount);
+        const auto previous = snapshot.online_mask;
+        snapshot.registered_mask = registered;
+        snapshot.online_mask = snapshot.stale_mask = 0;
+        snapshot.fault_mask = snapshot.mos_hot_mask = snapshot.rotor_hot_mask = 0;
+        for (std::size_t i = 0; i < kCount; ++i)
         {
-            const float lo = island_def::kLegRetractedRad;
-            const float hi = island_def::kLegExtendedRad;
-            const float min_v = (lo < hi) ? lo : hi;
-            const float max_v = (lo < hi) ? hi : lo;
-            if (rad < min_v)
-                rad = min_v;
-            if (rad > max_v)
-                rad = max_v;
+            if (!(registered & (1U << i))) continue;
+            const auto s = receivers[i].latest.read();
+            auto& m = snapshot.motors[i];
+            m.rejected = s.rejected;
+            if (!s.count) continue;
+            const auto& c = kMotors[i];
+            const bool updated = s.count != m.rx_count;
+            if (updated)
+            {
+                m.position_rad = motor::dmFromRaw(s.raw.position, motor::kDmPositionBits, -c.p_max, c.p_max);
+                m.speed_rad_s = motor::dmFromRaw(s.raw.velocity, motor::kDmVelocityBits, -c.v_max, c.v_max);
+                m.torque_nm = motor::dmFromRaw(s.raw.torque, motor::kDmTorqueBits, -c.t_max, c.t_max);
+                m.status = s.raw.status;
+                m.mos_c = s.raw.mos_c;
+                m.rotor_c = s.raw.rotor_c;
+                m.received_ms = s.received_ms;
+                m.rx_count = s.count;
+            }
+            const auto bit = static_cast<std::uint8_t>(1U << i);
+            const auto h = assess(c, (previous & bit) != 0, updated, HAL_GetTick() - m.received_ms,
+                                  static_cast<motor::DmStatus>(m.status), m.mos_c, m.rotor_c);
+            if (h.online) snapshot.online_mask |= bit;
+            else
+            {
+                snapshot.stale_mask |= bit;
+                if (previous & bit) ++m.loss_count;
+            }
+            if (h.fault()) snapshot.fault_mask |= bit;
+            if (h.mos_hot) snapshot.mos_hot_mask |= bit;
+            if (h.rotor_hot) snapshot.rotor_hot_mask |= bit;
+        }
+        state::write(snapshot);
+    }
+
+    namespace
+    {
+        // Construct only in the chassis task, before starting motion.
+        control::Controller& controller()
+        {
+            static control::Controller instance(control::kSettings, kMotors, kAllowTx);
+            return instance;
         }
 
-        LegState& st = legStateOf(which);
-        st.target_rad = rad;
-        st.start_ms = HAL_GetTick();
-        st.moving = true;
+        bool transmit(unsigned i, const control::Frame& frame)
+        {
+            if constexpr (!kAllowTx) return false;
+            const auto free = HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan2);
+            if (!free || (frame != control::disable && free <= 1)) return false;
+            return motor::MotorBase::sendClassicFrame(&hfdcan2, kMotors[i].can_id,
+                                                       frame.data(), frame.size());
+        }
     }
 
-    void extendLegs()
+    void tick(unsigned now_ms, const control::Request& request)
     {
-        setLegTarget(Index::leftLeg, island_def::kLegExtendedRad);
-        setLegTarget(Index::rightLeg, island_def::kLegExtendedRad);
+        if constexpr (kAllowTx)
+        {
+            auto& c = controller();
+            if (!configured()) return;
+            c.step(now_ms,request,state::get<IslandState>(),transmit);
+        }
     }
 
-    void retractLegs()
+    bool configured()
     {
-        setLegTarget(Index::leftLeg, island_def::kLegRetractedRad);
-        setLegTarget(Index::rightLeg, island_def::kLegRetractedRad);
+        if constexpr (kAllowTx)
+            return registered == 15 && controller().ready() && control::kStopLimits.valid();
+        return false;
     }
 
-    void stopLegs()
+    bool releasing()
     {
-        g_leg[0].moving = false;
-        g_leg[1].moving = false;
+        if constexpr (kAllowTx) return controller().releasing();
+        return false;
     }
 
-    float legTarget(Index which)
+    motion::Phase phase()
     {
-        if (which != Index::leftLeg && which != Index::rightLeg)
-            return 0.0f;
-        return legStateOf(which).target_rad;
+        if constexpr (kAllowTx) return controller().output.phase;
+        return motion::Phase::Disabled;
     }
 
-    float legPosition(Index which)
-    {
-        return wheelOf(which).feedback().position_rad;
-    }
-
-    // 整体
     void stopAll()
     {
-        stopTracks();
-        stopLegs();
-        for (std::size_t i = 0; i < kCount; ++i)
-            wheelOf(static_cast<Index>(i)).disable();
+        if constexpr (kAllowTx) controller().halt(transmit);
     }
 
     bool active()
     {
-        if ((g_track_cmd[0] > island_def::kIslandActiveTrackRadS) ||
-            (g_track_cmd[0] < -island_def::kIslandActiveTrackRadS) ||
-            (g_track_cmd[1] > island_def::kIslandActiveTrackRadS) ||
-            (g_track_cmd[1] < -island_def::kIslandActiveTrackRadS))
-            return true;
-
-        if (g_leg[0].moving || g_leg[1].moving)
-            return true;
-
+        if constexpr (kAllowTx) return controller().moving();
         return false;
     }
 
     std::uint8_t onlineMask()
     {
-        std::uint8_t mask = 0;
-        for (std::size_t i = 0; i < kCount; ++i)
-        {
-            if (wheelOf(static_cast<Index>(i)).isOnline(island_def::kOfflineTimeoutMs))
-                mask |= static_cast<std::uint8_t>(1u << i);
-        }
-        return mask;
+        return state::get<IslandState>().online_mask;
     }
 
     void printStatus()
     {
-        static const char* kNames[kCount] = {"RTrack", "LTrack", "LLeg", "RLeg"};
-        const std::uint8_t mask = onlineMask();
-        log_inf("[island] online=0x%X active=%d", static_cast<unsigned>(mask), active() ? 1 : 0);
-
+        const auto snapshot = state::get<IslandState>();
+        log_inf("[island] CAN2 TX %s, online=0x%X", kAllowTx ? "gated" : "disabled", unsigned(snapshot.online_mask));
+        log_inf("  registered=%X stale=%X fault=%X hot_mos=%X hot_rotor=%X",
+                unsigned(snapshot.registered_mask), unsigned(snapshot.stale_mask),
+                unsigned(snapshot.fault_mask), unsigned(snapshot.mos_hot_mask),
+                unsigned(snapshot.rotor_hot_mask));
         for (std::size_t i = 0; i < kCount; ++i)
         {
-            auto& w = wheelOf(static_cast<Index>(i));
-            const auto fb = w.feedback();
-            const auto ext = w.extendedFeedback();
-            const float cmd = g_track_cmd[i];
-            log_inf("  %s id=%u pos=%+.3f rad  spd=%+.2f  cmd=%+.2f  cur=%+.2f A  T=%uC  err=%u",
-                    kNames[i], static_cast<unsigned>(i + 1), static_cast<double>(fb.position_rad),
-                    static_cast<double>(fb.speed_rad_s), static_cast<double>(cmd),
-                    static_cast<double>(fb.current_a), static_cast<unsigned>(ext.temperature_c),
-                    static_cast<unsigned>(ext.error));
+            const auto& c = kMotors[i];
+            const auto& m = snapshot.motors[i];
+            const auto* model = c.model == Model::DM4310 ? "DM4310" : "DM-J6248P-2EC";
+            log_inf("  %s %s id=0x%02X %s", names[i], model, unsigned(c.can_id), description(results[i].load()));
+            if (!c.master_id)
+            {
+                log_inf("    master=unset");
+                continue;
+            }
+            log_inf("    master=0x%03X rx=%lu rejected=%lu", unsigned(*c.master_id),
+                    static_cast<unsigned long>(m.rx_count), static_cast<unsigned long>(m.rejected));
+            if (c.feedback == Feedback::Reply && !m.rx_count)
+                log_inf("    reply mode, no active query");
+            if (!m.rx_count) continue;
+            log_inf("    last=%s losses=%lu local_limits=%s/%s",
+                    motor::dmStatusName(static_cast<motor::DmStatus>(m.status)),
+                    static_cast<unsigned long>(m.loss_count),
+                    c.mos_limit_c ? "set" : "unset", c.rotor_limit_c ? "set" : "unset");
+            log_inf("    %s age=%lu ms status=0x%X MOS=%uC rotor=%uC",
+                    (snapshot.online_mask & (1U << i)) ? "online" : "stale",
+                    static_cast<unsigned long>(HAL_GetTick() - m.received_ms),
+                    unsigned(m.status), unsigned(m.mos_c), unsigned(m.rotor_c));
+            log_inf("    pos=%.3f rad spd=%.2f rad/s torque=%.2f Nm",
+                    double(m.position_rad), double(m.speed_rad_s), double(m.torque_nm));
         }
     }
 }

@@ -10,10 +10,11 @@ constexpr float kDefaultRefereeLimitW = 50.0f;
 constexpr float kMinRefereeLimitW = 30.0f;
 constexpr float kMaxRefereeLimitW = 255.0f;
 constexpr float kOfflineMarginW = 10.0f;
-constexpr float kBufferReserveJ = 30.0f;
+
 constexpr float kBufferScale = 0.80f;
-constexpr float kEnergyEmptyPct = kCutoffPct;
-constexpr float kEnergyFullBoostPct = 15.0f;
+// cap_power accepts 0..500 W; only the TEST bypass may use values above 255 W.
+constexpr float kMaxTestTargetW = 500.0f;
+
 }
 
 static constexpr Decision decide(const Input& input, const float requested_boost_w) {
@@ -32,49 +33,29 @@ static constexpr Decision decide(const Input& input, const float requested_boost
         return out;
     }
 
-    // 裁判数据缺失时不能发出 0 W 的控制帧，先退回保守值等 USART1 解析出数据。
-    // 注意 base 在"缓冲能量不足"分支里会被打折，所以这里不能是 const。
-    float base = input.referee_online
-                     ? out.referee_limit_w
-                     : std::max(kMinRefereeLimitW,
-                                out.referee_limit_w - kOfflineMarginW);
-
-    const bool low_buffer = input.buffer_valid &&
-                            input.buffer_energy_j < kBufferReserveJ;
-    // Keep driving on base power while recharge inhibits boost.
-    if (input.cap_online && (input.energy_hold ||
-                             (input.cap_available && input.energy_pct <= kCutoffPct))) {
+    // The manual target must never become the fallback referee limit.
+    const float margin = input.referee_online ? 0.f : kOfflineMarginW;
+    const float base = std::max(kMinRefereeLimitW, out.referee_limit_w - margin);
+    const bool low_buffer = input.low_buffer ||
+                            (input.buffer_valid && input.buffer_energy_j < kLowBufferJ);
+    const bool protect = !input.cap_online || !input.cap_available || input.energy_hold ||
+                         input.low_energy || input.energy_pct < kLowPct || input.energy_pct > 100 ||
+                         low_buffer;
+    const float manual_max = input.test_bypass ? kMaxTestTargetW : kMaxRefereeLimitW;
+    const float manual = std::isfinite(input.manual_w)
+        ? std::clamp(input.manual_w, 0.f, manual_max) : 0.f;
+    if (protect && !input.test_bypass)
+    {
+        out.protected_limit = true;
         out.target_w = low_buffer ? base * kBufferScale : base;
+        if (input.manual) out.target_w = std::min(out.target_w, manual);
         return out;
     }
 
-    if (!input.cap_online || !input.cap_available) {
-        out.target_w = low_buffer ? base * kBufferScale : base;
-        out.conservative = true;
-        return out;
-    }
-
-    float effective_boost = 0.0f;
-    if (input.energy_pct >= kEnergyFullBoostPct) {
-        effective_boost = boost;
-    } else {
-        const float ratio =
-            (static_cast<float>(input.energy_pct) - kEnergyEmptyPct) /
-            (kEnergyFullBoostPct - kEnergyEmptyPct);
-        effective_boost = boost * std::clamp(ratio, 0.0f, 1.0f);
-    }
-
-    if (low_buffer) {
-        base *= kBufferScale;
-        effective_boost = 0.0f;
-        out.conservative = true;
-    } else {
-        out.conservative = effective_boost <= 0.0f;
-    }
-
-    out.boost_w = effective_boost;
-    out.target_w = std::max(0.0f, base + effective_boost);
-    out.discharge_allowed = effective_boost > 0.0f || base > 0.0f;
+    out.boost_w = input.manual ? 0.f : boost;
+    out.target_w = input.manual ? std::max(0.f, manual - margin) : base + boost;
+    out.conservative = out.target_w <= base;
+    out.discharge_allowed = out.target_w > 0.f;
     return out;
 }
 // Exercise the complete cutoff/recharge sequence at compile time.
@@ -112,7 +93,7 @@ static constexpr bool checkRecovery()
     in.cap_online = true;
     in.energy_pct = 10;
     in.energy_hold = nextHold(in.energy_hold, in.energy_pct, true);
-    if (in.energy_hold || decide(in, 30).target_w != 55) return false;
+    if (in.energy_hold || decide(in, 30).target_w != 40) return false;
     in.buffer_valid = true;
     if (decide(in, 30).target_w != 32 || decide(in, 30).boost_w != 0) return false;
     in.buffer_valid = false;
@@ -121,9 +102,49 @@ static constexpr bool checkRecovery()
     in.referee_online = true;
     if (decide(in, 30).target_w != 80) return false;
     in.energy_pct = 10;
-    return decide(in, 30).target_w == 65 && decide(in, 0).target_w == 50;
+    return decide(in, 30).target_w == 50 && decide(in, 0).target_w == 50;
 }
 static_assert(checkRecovery());
+
+static constexpr bool checkTestBypass()
+{
+    Input in{};
+    in.referee_online = true;
+    in.manual = true;
+    in.manual_w = 300;
+    in.test_bypass = true;
+    in.cap_online = in.cap_available = false;
+    in.energy_hold = in.low_energy = in.low_buffer = true;
+    in.energy_pct = 0;
+    in.buffer_valid = true;
+    in.buffer_energy_j = 0;
+    const auto bypass = decide(in, 50);
+    if (bypass.target_w != 300 || bypass.protected_limit || bypass.boost_w != 0 ||
+        bypass.conservative || !bypass.discharge_allowed)
+        return false;
+    in.fault_safe = true;
+    if (decide(in, 50).target_w != 0) return false;
+    in.fault_safe = false;
+    in.test_bypass = false;
+    if (decide(in, 50).target_w != 40) return false;
+    in.manual_w = 500;
+    in.test_bypass = true;
+    if (decide(in, 50).target_w != 500) return false;
+    in.test_bypass = false;
+    in.low_energy = in.low_buffer = false;
+    in.cap_online = in.cap_available = true;
+    in.energy_hold = false;
+    in.energy_pct = 80;
+    in.buffer_energy_j = 60;
+    if (decide(in, 50).target_w != 255) return false;
+    in.test_bypass = true;
+    if (decide(in, 50).target_w != 500) return false;
+    in.manual_w = 300;
+    in.test_bypass = false;
+    in.manual = false;
+    return decide(in, 50).target_w == 100;
+}
+static_assert(checkTestBypass());
 
 Decision evaluate(const Input& input, float requested_boost_w)
 {

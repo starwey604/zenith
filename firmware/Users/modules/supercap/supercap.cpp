@@ -46,12 +46,16 @@ namespace supercap
         std::atomic<float>          g_p_target_w{50.0f};
     // SC4 自动模式：P_target = DATA[2] + 有效加速量
     std::atomic<bool>           g_auto{true};
-    // SC8 档位：false = 常规档（自动 50+50 → 100 W，功率闭环 ON），
-    //              true = 加速档（手动 300 W ≈ 196 W，开环）。
+    // SC8 presets share the same safety policy and independent referee limit.
     // 常规档同样使用 50 W 加速量，所以 boost 默认开着、加速量默认 50 W。
     std::atomic<bool>           g_boost_on{true};
     std::atomic<float>          g_boost_w{50.0f};
     std::atomic<bool>           g_fast_gear{false};
+    // Only the chassis task can grant the test request after checking live inputs.
+    std::atomic<bool>           g_force_ready{false};
+    std::atomic<bool>           g_force_fast_gear{false};
+    std::atomic<bool>           g_protected{true};
+    std::atomic<safety::GearRequest> g_request{safety::GearRequest::None};
     std::atomic<bool>           g_referee_online{true};
     std::atomic<float>          g_buffer_energy_j{-1.0f};
         // 通信质量诊断：帧间隔的最大值、以及"间隔超过 200 ms"的次数（掉线事件计数）
@@ -98,7 +102,7 @@ namespace supercap
             g_fb.manipulate([&f](Feedback& slot) { slot = f; });
         }
 
-        void publish(std::uint32_t /*now_ms*/)
+        void publish(bool drive_ready)
         {
             const auto fb     = g_fb.read();
             const auto last   = g_last_rx_ms.load(std::memory_order_relaxed);
@@ -122,6 +126,47 @@ namespace supercap
             st.tx_count         = g_tx_count.load(std::memory_order_relaxed);
             st.max_gap_ms       = g_max_gap_ms.load(std::memory_order_relaxed);
             st.loss_count       = g_loss_count.load(std::memory_order_relaxed);
+            // Service protections before any early return from the chassis task.
+            static safety::Protection guard{};
+            guard.update(st.available, st.energy_pct, g_buffer_energy_j.load());
+            st.low_energy = guard.low_energy;
+            st.low_buffer = guard.low_buffer;
+            const bool locked = guard.locked() || st.energy_hold || !enabled();
+            g_protected.store(locked);
+            using safety::GearRequest;
+            const auto pending = driveStopped() ? GearRequest::Stopped :
+                g_request.exchange(GearRequest::None);
+            // Low referee buffer is the only energy lock this test may ignore.
+            const bool can_force = drive_ready && g_referee_online.load() &&
+                                   !guard.unavailable && !guard.low_energy &&
+                                   !st.energy_hold && enabled() && pending != GearRequest::Stopped;
+            g_force_ready.store(can_force);
+            if (pending == GearRequest::ForceFast && can_force)
+            {
+                g_force_fast_gear.store(true);
+                applyGearPreset(true);
+            }
+            else if (forceFastGear())
+            {
+                if (!can_force || pending == GearRequest::Normal)
+                    applyGearPreset(false);
+                else if (pending == GearRequest::Fast)
+                {
+                    g_force_fast_gear.store(false);
+                    applyGearPreset(!locked);
+                }
+            }
+            else
+            {
+                const auto shift = pending == GearRequest::Fast || pending == GearRequest::Normal
+                    ? pending : GearRequest::None;
+                const auto request = safety::resolveGear(fastGear(), locked, shift);
+                if (locked && !autoEnabled() && pTarget() > powerLimit())
+                    applyGearPreset(false);
+                else if (request != GearRequest::None)
+                    applyGearPreset(request == GearRequest::Fast);
+            }
+
             st.tx_enable        = g_enable.load(std::memory_order_relaxed) ? 1U : 0U;
             st.tx_power_limit_w = g_limit_w.load(std::memory_order_relaxed);
             std::memcpy(st.raw.data(), fb.raw, st.raw.size());
@@ -154,7 +199,7 @@ namespace supercap
         return true;
     }
 
-    void poll(std::uint32_t now_ms)
+    void poll(std::uint32_t /*now_ms*/, bool drive_ready)
     {
 
         static std::uint32_t s_div = 0;
@@ -163,7 +208,7 @@ namespace supercap
             s_div = 0;
             send();
         }
-        publish(now_ms);
+        publish(drive_ready);
     }
 
     bool isOnline(std::uint32_t timeout_ms)
@@ -244,13 +289,34 @@ namespace supercap
         return g_boost_on.load(std::memory_order_relaxed);
     }
 
-    // SC8 档位预设：cap_gear / 暂停键统一切换整套参数。
-    //   常规档：自动 DATA[2] + 50 W = 100 W，功率闭环 ON，超电使能 ON
-    //   加速档：手动 P_target = 300 W（安全层裁剪后约 196 W），功率闭环 OFF（开环），超电使能 ON
+    bool gearProtected() { return g_protected.load(); }
+
+    bool driveStopped() { return g_request.load() == safety::GearRequest::Stopped; }
+
+    void setDriveStopped(bool stopped)
+    {
+        using safety::GearRequest;
+        if (stopped == driveStopped()) return;
+        if (stopped) g_force_ready.store(false);
+        g_request.store(stopped ? GearRequest::Stopped : GearRequest::None);
+        applyGearPreset(false);
+    }
+
+    bool requestGear(bool fast)
+    {
+        using safety::GearRequest;
+        auto pending = g_request.load();
+        if (pending == GearRequest::Stopped) return !fast;
+        if (fast && gearProtected()) return false;
+        // Never overwrite a stop that interrupted a Shell request.
+        return g_request.compare_exchange_strong(pending, fast ? GearRequest::Fast : GearRequest::Normal);
+    }
+
     void applyGearPreset(bool fast)
     {
-        g_fast_gear.store(fast, std::memory_order_relaxed);
-        g_enable.store(true, std::memory_order_relaxed);
+        // A protective downshift must not undo an explicit cap_set 0.
+        if (fast && (driveStopped() || !enabled() || (gearProtected() && !forceFastGear()))) return;
+        if (!fast) g_force_fast_gear.store(false);
         if (fast)
         {
             g_auto.store(false, std::memory_order_relaxed);
@@ -266,11 +332,39 @@ namespace supercap
             g_boost_w.store(50.0f, std::memory_order_relaxed);
             power_outer::setEnabled(true);
         }
+        g_fast_gear.store(fast, std::memory_order_release);
     }
 
     bool fastGear()
     {
-        return g_fast_gear.load(std::memory_order_relaxed);
+        return g_fast_gear.load(std::memory_order_acquire);
+    }
+
+    bool forceTestBusy()
+    {
+        return g_request.load() == safety::GearRequest::ForceFast || forceFastGear();
+    }
+
+    void cancelForceTest()
+    {
+        g_force_ready.store(false);
+        auto pending = safety::GearRequest::ForceFast;
+        g_request.compare_exchange_strong(pending, safety::GearRequest::None);
+        if (forceFastGear()) applyGearPreset(false);
+    }
+
+    bool setForceFastGear(bool on)
+    {
+        if (!on) return requestGear(false);
+        using safety::GearRequest;
+        auto pending = g_request.load();
+        if (pending == GearRequest::Stopped || !enabled() || !g_force_ready.load()) return false;
+        return g_request.compare_exchange_strong(pending, GearRequest::ForceFast);
+    }
+
+    bool forceFastGear()
+    {
+        return g_force_fast_gear.load(std::memory_order_acquire);
     }
 
     void setBoostW(float watts)
@@ -286,18 +380,24 @@ namespace supercap
 
     safety::Decision powerDecision()
     {
-        const auto fb = g_fb.read();
-        const bool automatic = g_auto.load(std::memory_order_relaxed);
+        const auto fb = state::get<SuperCapState>();
+        const bool automatic = autoEnabled();
         safety::Input input{};
-        input.referee_limit_w = automatic ? static_cast<float>(powerLimit())
-                                           : g_p_target_w.load(std::memory_order_relaxed);
+        input.referee_limit_w = static_cast<float>(powerLimit());
+        input.manual = !automatic;
+        input.manual_w = pTarget();
         input.referee_online = g_referee_online.load(std::memory_order_relaxed);
-        input.cap_online = isOnline();
-        input.cap_available = input.cap_online && fb.available != 0U;
+        input.cap_online = fb.online;
+        input.cap_available = fb.available && enabled();
         input.energy_pct = fb.energy_pct;
         input.energy_hold = fb.energy_hold;
+        input.low_energy = fb.low_energy;
+        input.low_buffer = fb.low_buffer;
         input.buffer_energy_j = g_buffer_energy_j.load(std::memory_order_relaxed);
         input.buffer_valid = input.buffer_energy_j >= 0.0f;
+        // TEST ONLY: the forced fast gear skips the safety protect derate and
+        // the 255 W manual ceiling so its 300 W preset reaches the limiter.
+        input.test_bypass = forceFastGear() && fastGear() && enabled() && !driveStopped();
         // The policy applies the energy ramp exactly once.
         return safety::evaluate(input, automatic && enabled() && boostEnabled() ? boostW() : 0.0f);
     }

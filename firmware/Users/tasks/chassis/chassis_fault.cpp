@@ -51,6 +51,7 @@ namespace chassis_fault
 
         std::uint8_t flags = 0;
         std::uint8_t wheel_mask = 0;
+        bool lost_seen = false;
 
         for (std::size_t i = 0; i < std::size(wheels); ++i)
         {
@@ -77,8 +78,8 @@ namespace chassis_fault
 
             if (!online)
             {
-                if (chassis_def::kOnlyMonitorSeenWheels && !ever_seen[i])
-                    continue;
+                if (chassis_def::kOnlyMonitorSeenWheels && !ever_seen[i]) continue;
+                lost_seen |= ever_seen[i];
                 flags |= kFaultWheelLost;
                 wheel_mask |= static_cast<std::uint8_t>(1U << i);
                 continue;
@@ -147,27 +148,27 @@ namespace chassis_fault
                 flags |= kFaultRemoteLost;
         }
 
-        static std::uint32_t task_start_ms = 0;
-        static bool grace_logged = false;
-        if (task_start_ms == 0)
-            task_start_ms = now_ms;
-        if ((now_ms - task_start_ms) < chassis_def::kFaultGraceMs)
+        static const std::uint32_t task_start_ms = now_ms;
+        static bool grace_ended = false;
+        if (now_ms - task_start_ms >= chassis_def::kFaultGraceMs) grace_ended = true;
+        const auto check = chassis_safety::checkWheels(flags, lost_seen, monitor.active, !grace_ended);
+        if (check == chassis_safety::WheelCheck::Waiting)
         {
-            flags = 0;
-            wheel_mask = 0;
-        }
-        else if (!grace_logged)
-        {
-            grace_logged = true;
-            log_inf("[chassis] fault monitoring armed after %u ms grace",
-                    static_cast<unsigned>(chassis_def::kFaultGraceMs));
+            for (auto& wheel : wheels) wheel.disable();
+            snapshot.target_speed_rad_s.fill(0.0f);
+            snapshot.fault_active = true;
+            snapshot.fault_flags = flags;
+            snapshot.fault_wheels = wheel_mask;
+            snapshot.timestamp_ms = now_ms;
+            state::write(snapshot);
+            return true;
         }
 
         monitor.flags = flags;
         if (flags != 0)
             monitor.wheels = wheel_mask;
 
-        if (flags != 0)
+        if (check == chassis_safety::WheelCheck::Fault)
         {
             const bool was_active = monitor.active;
             monitor.active = true;
