@@ -101,6 +101,17 @@ extern "C" void StartChassisTask(void*)
 
     std::uint32_t next_log_ms = 0;
     bool estop_logged = false;
+    bool drove_remote = false;
+    const auto publishPower = [](PowerLimitState& p) {
+        p.auto_mode = supercap::autoEnabled();
+        p.fast_gear = supercap::fastGear();
+        state::write(p);
+    };
+    const auto publishStoppedPower = [&] {
+        auto p = chassis_safety::stoppedPower(HAL_GetTick(), supercap::powerLimit(),
+                                              state::get<SuperCapState>().energy_pct);
+        publishPower(p);
+    };
 
     // 固定节拍：按绝对 tick 累加防漂移，落后一拍重新对齐、不追赶（追赶会打乱 dt）
     std::uint32_t next_tick = osKernelGetTickCount() + chassis_def::kPeriodTicks;
@@ -183,9 +194,10 @@ extern "C" void StartChassisTask(void*)
         }
 
         // Apply a newly received referee limit before queuing the next 0x001.
-        const bool drive_ready = remote_state.gate.stage == chassis_remote::DriveGate::Stage::ready &&
+        const bool drive_ready = drove_remote && remote_state.gate.stage == chassis_remote::DriveGate::Stage::ready &&
                                  !chassis_cmd::benchOverride() && !stopped;
         supercap::poll(now_ms, drive_ready);
+        drove_remote = false;
         static float p_target_slew_w = 60.0f;
         // Clear any old fast budget even when disarmed or waiting for a fresh remote.
         if (supercap::gearProtected() || supercap::driveStopped())
@@ -315,6 +327,8 @@ extern "C" void StartChassisTask(void*)
         if (stopped)
         {
             snapshot.target_speed_rad_s.fill(0.0f);
+            snapshot.fault_active = true;
+            publishStoppedPower();
             if (!estop_logged)
             {
                 estop_logged = true;
@@ -331,11 +345,16 @@ extern "C" void StartChassisTask(void*)
         // ---- 故障监控 -------------------------------------------------------
         if (chassis_fault::step(fault_monitor, wheels, snapshot, now_ms))
         {
-            chassis_remote::disarm(remote_state, yaw_comp);
-            supercap::setDriveStopped(true);
+            DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
+            // A quiet cold start has no prior drive session to disarm.
+            if (fault_monitor.active)
+            {
+                chassis_remote::disarm(remote_state, yaw_comp);
+                supercap::setDriveStopped(true);
+            }
             island::stopAll();
             island::poll(dt_s);
-            DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
+            publishStoppedPower();
             frame_sync();
             continue;
         }
@@ -385,8 +404,10 @@ extern "C" void StartChassisTask(void*)
             remote_state.keyboard = {};
             island::stopAll();
             island::poll(dt_s);
-            // 这条路径不走功率限制器，但**仍要发布功率状态**，否则
-            // cap_pwr_stat / VOFA 的功率通道会一直停在旧值（实测 age 到 4.6 s）。
+            if (supercap::driveStopped() || remote_state.sub_mode == 3 ||
+                (!remote_state.was_bench && remote_state.gate.stage != chassis_remote::DriveGate::Stage::ready))
+                publishStoppedPower();
+            else
             {
                 PowerLimitState pls{};
                 const auto decision = supercap::powerDecision();
@@ -396,12 +417,13 @@ extern "C" void StartChassisTask(void*)
                 pls.energy_pct = static_cast<float>(state::get<SuperCapState>().energy_pct);
                 pls.scale_factor = 1.0f;
                 pls.timestamp_ms = static_cast<std::uint32_t>(HAL_GetTick());
-                state::write(pls);
+                publishPower(pls);
             }
             frame_sync();
             continue;
         }
 
+        drove_remote = drive_all && !remote_state.was_bench && snapshot.online_mask == 0x0F;
         // ---- Shell speed_rad_s 覆写 ----------------------------------------
         const chassis_cmd::Request request = chassis_cmd::poll();
         if (request.mode == chassis_cmd::Mode::speed_rad_s)
@@ -506,7 +528,8 @@ extern "C" void StartChassisTask(void*)
             using zenith::power::PowerMode;
             const auto mode = test_unlimited ? PowerMode::TestMonitorOnly : PowerMode::Enforce;
             const auto lim = power_limiter.limit(cmd_raw, rotor_rpm, p_target, mode);
-            pls.test_unlimited = test_unlimited && p_target > 0.0f;
+            pls.test_unlimited = test_unlimited && p_target > 0.0f && std::isfinite(p_target);
+            snapshot.test_unlimited = pls.test_unlimited;
 
             // 3. 写回槽位；限幅时把 PID 钳位收紧到本帧允许值，供下一帧使用。
             for (std::size_t i = 0; i < std::size(wheels); ++i)
@@ -565,7 +588,7 @@ extern "C" void StartChassisTask(void*)
         }
 
         // 功率观测量每周期发布（未驱动时 was_limited=false、电流全 0）。
-        state::write(pls);
+        publishPower(pls);
 
         if (request.mode != chassis_cmd::Mode::off &&
             static_cast<std::int32_t>(now_ms - next_log_ms) >= 0)

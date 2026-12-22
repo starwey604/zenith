@@ -2,6 +2,26 @@
 
 namespace ui_dashboard
 {
+    enum class GearDisplay { Normal, Boost, Test, Safe };
+
+    constexpr GearDisplay gearDisplay(bool fault, bool unlimited, bool fast)
+    {
+        if (fault) return GearDisplay::Safe;
+        if (unlimited) return GearDisplay::Test;
+        return fast ? GearDisplay::Boost : GearDisplay::Normal;
+    }
+
+    constexpr const char* gearText(GearDisplay gear)
+    {
+        switch (gear)
+        {
+            case GearDisplay::Test: return "TEST";
+            case GearDisplay::Safe: return "SAFE";
+            case GearDisplay::Boost: return "BOOST";
+            default: return "NORM";
+        }
+    }
+
     template<class Cap>
     constexpr const char* protectionLabel(const Cap& cap, bool fault)
     {

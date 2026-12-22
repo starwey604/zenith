@@ -62,6 +62,16 @@ algo::ChassisTwist applyYaw(algo::ChassisTwist twist,
     return twist;
 }
 
+// Every early return leaves the remote four-wheel drive path.
+void publishNonDrive(ChassisState& snapshot)
+{
+    supercap::cancelForceTest();
+    snapshot.fast_gear = supercap::fastGear();
+    snapshot.test_unlimited = false;
+    snapshot.timestamp_ms = HAL_GetTick();
+    state::write(snapshot);
+}
+
 /// wall_flip：ESC1 相对定位（位置环串速度环，到位或超时停止）。
 /// 返回 true 表示本帧已处理（调用方应 flush + continue）。
 bool handleWallFlip(motor::DjiM3508Motor (&wheels)[4],
@@ -120,7 +130,7 @@ bool handleWallFlip(motor::DjiM3508Motor (&wheels)[4],
             log_wrn("[onwall] timeout at %.3f rad (err %.3f), gave up",
                     static_cast<double>(pos), static_cast<double>(err));
         chassis_cmd::release();
-        state::write(snapshot);
+        publishNonDrive(snapshot);
         motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
         return true;
     }
@@ -138,7 +148,7 @@ bool handleWallFlip(motor::DjiM3508Motor (&wheels)[4],
     for (std::size_t i = 1; i < std::size(wheels); ++i)
         wheels[i].disable();
 
-    state::write(snapshot);
+    publishNonDrive(snapshot);
     motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
     return true;
 }
@@ -282,23 +292,27 @@ bool step(State& s,
         for (auto& wheel : wheels) wheel.disable();
         snapshot.target_speed_rad_s.fill(0.0f);
         motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
-        snapshot.timestamp_ms = HAL_GetTick();
-        state::write(snapshot);
+        publishNonDrive(snapshot);
         return true;
     };
     const bool bench = chassis_cmd::benchOverride();
     if (!bench && s.was_bench)
         disarm(s, yaw_comp);
     s.was_bench = bench;
-    if (bench) { s.climb = {}; s.keyboard = {}; }
+    if (bench)
+    {
+        supercap::cancelForceTest();
+        snapshot.fast_gear = supercap::fastGear();
+        s.climb = {};
+        s.keyboard = {};
+    }
     if (!bench)
     {
         if (!remote.online)
         {
             if (!lost) return stop();
             snapshot.target_speed_rad_s.fill(0.0f);
-            snapshot.timestamp_ms = HAL_GetTick();
-            state::write(snapshot);
+            publishNonDrive(snapshot);
             return true;
         }
         const bool neutral = remote.ry == 0 && remote.rx == 0 && remote.lx == 0 &&
@@ -480,8 +494,7 @@ bool step(State& s,
     {
         for (auto& wheel : wheels)
             wheel.disable();
-        snapshot.timestamp_ms = now_ms;
-        state::write(snapshot);
+        publishNonDrive(snapshot);
         motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
         return true;
     }
@@ -790,8 +803,7 @@ bool step(State& s,
             wheels[i].updateControl(dt_s);
             snapshot.target_speed_rad_s[i] = vel;
         }
-        snapshot.timestamp_ms = now_ms;
-        state::write(snapshot);
+        publishNonDrive(snapshot);
         motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
         return true;
     }

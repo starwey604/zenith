@@ -2,6 +2,7 @@
 #include "ChassisPowerLimiter.hpp"
 #include <limits>
 #include "../Users/tasks/chassis/drive_gate.hpp"
+#include "../Users/tasks/chassis/chassis_safety.hpp"
 #include "state.hpp"
 #include "power_outer.hpp"
 #include "dji_m3508.hpp"
@@ -168,12 +169,59 @@ static void checkForcedGear()
     CHECK(!fastGear());
 }
 
+static void checkDriveSafety()
+{
+    using namespace chassis_safety;
+    CHECK(checkWheels(0,false,false,true)==WheelCheck::Ready);
+    CHECK(checkWheels(kFaultWheelLost,false,false,true)==WheelCheck::Waiting);
+    CHECK(checkWheels(kFaultWheelLost,false,false,false)==WheelCheck::Fault);
+    CHECK(checkWheels(kFaultWheelLost,true,false,true)==WheelCheck::Fault);
+    CHECK(checkWheels(kFaultWheelLost,false,true,true)==WheelCheck::Fault);
+    for (const auto bit : {kFaultMotorError,kFaultOverTemp,kFaultBusOff,kFaultRemoteLost})
+    {
+        CHECK(checkWheels(bit,false,false,true)==WheelCheck::Fault);
+        CHECK(checkWheels(bit|kFaultWheelLost,false,false,true)==WheelCheck::Fault);
+    }
+
+    cycle();
+    shiftUp();
+    cancelForceTest();
+    CHECK(fastGear() && !forceTestBusy() && !setForceFastGear(true));
+    cycle();
+    CHECK(setForceFastGear(true) && forceTestBusy());
+    cancelForceTest();
+    cycle();
+    CHECK(!forceTestBusy() && fastGear());
+    CHECK(setForceFastGear(true));
+    cycle();
+    CHECK(forceFastGear() && forceTestBusy());
+    cancelForceTest();
+    CHECK(!forceTestBusy() && !fastGear() && autoEnabled() && power_outer::enabled());
+    CHECK(!setForceFastGear(true));
+    cycle(80,60,true,false);
+    CHECK(!setForceFastGear(true));
+    cycle();
+    CHECK(!forceFastGear() && !fastGear());
+
+    using namespace ui_dashboard;
+    CHECK(!std::strcmp(gearText(gearDisplay(false,false,false)),"NORM"));
+    CHECK(!std::strcmp(gearText(gearDisplay(false,false,true)),"BOOST"));
+    CHECK(!std::strcmp(gearText(gearDisplay(false,true,true)),"TEST"));
+    CHECK(!std::strcmp(gearText(gearDisplay(true,true,true)),"SAFE"));
+    auto p=stoppedPower(1234,45,82);
+    CHECK(p.stopped && p.timestamp_ms==1234 && p.p_ref_w==45 && p.energy_pct==82);
+    CHECK(!p.test_unlimited && !p.was_limited && !p.p_target_w && !p.p_eff_w);
+    CHECK(!p.p_pred_initial_w && !p.p_pred_limited_w && !p.boost_eff_w);
+    for (unsigned i=0;i<4;i++) CHECK(!p.cmd_raw[i] && !p.limited_raw[i]);
+}
+
 int main()
 {
     CHECK(init() && !requestGear(true));
     setRefereeOnline(true);
     cycle();
     CHECK(powerDecision().target_w==100);
+    checkDriveSafety();
     checkForcedGear();
     checkStopRecovery();
     shiftUp();

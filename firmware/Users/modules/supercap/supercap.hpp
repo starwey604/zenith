@@ -73,6 +73,9 @@ namespace supercap
     // until cancelled or disarmed.
     [[nodiscard]] bool setForceFastGear(bool on);
     [[nodiscard]] bool forceFastGear();
+    [[nodiscard]] bool forceTestBusy();
+    // Chassis task only. Preserve ordinary gear choices when no test is active.
+    void cancelForceTest();
 
     /// 本周期实际生效的加速量（已按能量门限折算，可能为 0）。
     [[nodiscard]] float effectiveBoostW();

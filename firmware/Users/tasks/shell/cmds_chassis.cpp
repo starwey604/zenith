@@ -289,8 +289,16 @@ namespace shell_chassis
     }
 
     // ---- SC5 慢速外环 -------------------------------------------------------
+    static bool rejectTestConflict()
+    {
+        if (!supercap::forceTestBusy()) return false;
+        log_wrn("[power] rejected: cap_gear_force pending/active; run cap_gear_force off first");
+        return true;
+    }
+
     void cmd_pwr_outer(std::string_view mode)
     {
+        if (rejectTestConflict()) return;
         if (mode == "on")
         {
             power_outer::setEnabled(true);
@@ -316,6 +324,7 @@ namespace shell_chassis
 
     void cmd_pwr_outer_gain(float kp, float ki)
     {
+        if (rejectTestConflict()) return;
         power_outer::setGains(kp, ki);
         log_inf("[outer] gains kp=%.3f ki=%.4f",
                 static_cast<double>(power_outer::kp()),
@@ -334,6 +343,7 @@ namespace shell_chassis
     // SC6：裁判功率上限同步开关 + 状态查询
     void cmd_cap_ref(std::string_view mode)
     {
+        if (rejectTestConflict()) return;
         if (mode == "on")
         {
             chassis_cmd::setRefLimitEnabled(true);
@@ -367,6 +377,7 @@ namespace shell_chassis
     // SC6 压测 (e)：模拟裁判上限跳变。ref_sim <W>，ref_sim 0 关闭
     void cmd_ref_sim(int watts)
     {
+        if (rejectTestConflict()) return;
         if (watts < 0 || watts > 255)
         {
             log_err("[ref_sim] usage: ref_sim <0..255>  (0 = off)");
@@ -839,6 +850,7 @@ namespace shell_chassis
 
     void cmd_cap_set(int en, int limit_w)
     {
+        if (en != 0 && rejectTestConflict()) return;
         if (en != 0 && en != 1)
         {
             log_err("[cap_set] use: cap_set <en 0|1> <limit_w>");
@@ -856,6 +868,7 @@ namespace shell_chassis
 
     void cmd_cap_power(float watts)
     {
+        if (rejectTestConflict()) return;
         // P_target 手动值。与 DATA[2] 完全分离。
         // 注意：现在默认是自动模式（P_target = DATA[2] + 加速量），
         // 发这条命令会自动切到手动模式；要回自动模式用 cap_auto on。
@@ -874,6 +887,7 @@ namespace shell_chassis
     // 自动模式：P_target = DATA[2] + 加速量（受能量门限约束）
     void cmd_cap_auto(std::string_view arg)
     {
+        if (rejectTestConflict()) return;
         if (arg == "on")
         {
             supercap::setAuto(true);
@@ -932,6 +946,7 @@ namespace shell_chassis
     // 加速量（W）
     void cmd_cap_boost(float watts)
     {
+        if (rejectTestConflict()) return;
         if (watts < 0.0f || watts > 300.0f)
         {
             log_err("[cap_boost] range: 0..300 W  (typical 20..60 W)");
@@ -972,7 +987,7 @@ namespace shell_chassis
         const auto age = static_cast<std::uint32_t>(HAL_GetTick()) - pls.timestamp_ms;
         log_inf("[cap_power] wheel_limit=%s %s=%.1f W  initial=%.1f W  limited=%.1f W  "
                 "scale=%.3f  limited=%s  age=%lu ms",
-                pls.test_unlimited ? "BYPASS(TEST)" : "NORMAL",
+                pls.stopped ? "STOPPED" : (pls.test_unlimited ? "BYPASS(TEST)" : "NORMAL"),
                 pls.test_unlimited ? "reference_only" : "P_target",
                 static_cast<double>(pls.p_target_w),
                 static_cast<double>(pls.p_pred_initial_w),
@@ -981,9 +996,9 @@ namespace shell_chassis
                 pls.was_limited ? "YES" : "no",
                 static_cast<unsigned long>(age));
         log_inf("  mode=%s  gear=%s  force=%s  ref(DATA[2])=%.0f W  boost_eff=%.0f W  energy=%.0f%%",
-                supercap::autoEnabled() ? "auto" : "MANUAL",
-                supercap::fastGear() ? "FAST" : "NORMAL",
-                supercap::forceFastGear() ? "ON" : "OFF",
+                pls.auto_mode ? "auto" : "MANUAL",
+                pls.fast_gear ? "FAST" : "NORMAL",
+                pls.test_unlimited ? "ON" : "OFF",
                 static_cast<double>(pls.p_ref_w),
                 static_cast<double>(pls.boost_eff_w),
                 static_cast<double>(pls.energy_pct));

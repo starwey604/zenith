@@ -340,6 +340,19 @@ namespace supercap
         return g_fast_gear.load(std::memory_order_acquire);
     }
 
+    bool forceTestBusy()
+    {
+        return g_request.load() == safety::GearRequest::ForceFast || forceFastGear();
+    }
+
+    void cancelForceTest()
+    {
+        g_force_ready.store(false);
+        auto pending = safety::GearRequest::ForceFast;
+        g_request.compare_exchange_strong(pending, safety::GearRequest::None);
+        if (forceFastGear()) applyGearPreset(false);
+    }
+
     bool setForceFastGear(bool on)
     {
         if (!on) return requestGear(false);

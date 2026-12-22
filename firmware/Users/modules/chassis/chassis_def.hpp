@@ -110,8 +110,7 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
     // 反馈超时：超过这个时间没有收到 C620 回帧就判定该轮掉线。
     // At 500 Hz, 150 ms spans about 75 feedback periods per C620.
 
-    // 上电宽限期：这段时间内不做故障判定。四个 C620 上电到开始回帧有几百毫秒，
-    // 不加宽限的话每次上电都会先闪一下红灯、响两声，属于误报。
+    // Suppress alarms only while waiting for initial ESC feedback.
     constexpr uint32_t kFaultGraceMs = 1200;
     constexpr uint32_t kOfflineTimeoutMs = 150;
 

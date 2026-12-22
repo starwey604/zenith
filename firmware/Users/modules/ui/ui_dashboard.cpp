@@ -61,7 +61,8 @@ namespace ui_dashboard
             SuperCapState cap{};
             RefereeState ref{};
             std::int32_t angles[3]{};
-            bool climbing{}, boost{}, fault{}, keyboard{}, spinning{};
+            bool climbing{}, fault{}, keyboard{}, spinning{};
+            GearDisplay gear{};
             std::uint8_t limit_w{};
             bool have_limit{};
         };
@@ -95,14 +96,14 @@ namespace ui_dashboard
             const auto imu = state::get<ImuState>();
             const auto ch = state::get<ChassisState>();
             const bool climbing = ch.island_active;
-            const bool boost = ch.fast_gear && !ch.fault_active;
+            const auto gear = gearDisplay(ch.fault_active, ch.test_unlimited, ch.fast_gear);
             const auto& old = current.cap;
             pending[Cap] |= old.tx_enable != cap.tx_enable || old.online != cap.online || old.available != cap.available ||
                             old.energy_pct != cap.energy_pct || old.vbat_v != cap.vbat_v;
             pending[Motor] |= old.online != cap.online || old.motor_power_w != cap.motor_power_w;
             pending[Chassis] |= old.online != cap.online || old.chassis_power_w != cap.chassis_power_w;
             pending[Mode] |= current.keyboard != ch.keyboard_mode || current.spinning != ch.spin_mode ||
-                             current.climbing != climbing || current.boost != boost;
+                             current.climbing != climbing || current.gear != gear;
             // Only sample DATA[2] when a new 0x001 frame has entered the CAN TX queue.
             if (cap.tx_count != old.tx_count)
             {
@@ -133,7 +134,7 @@ namespace ui_dashboard
             current.keyboard = ch.keyboard_mode;
             current.spinning = ch.spin_mode;
             current.climbing = climbing;
-            current.boost = boost;
+            current.gear = gear;
             current.fault = ch.fault_active;
         }
 
@@ -208,7 +209,9 @@ namespace ui_dashboard
                 break;
             case Mode:
                 p = appendStr(p, modePrefix(current.keyboard, current.spinning, current.climbing));
-                p = appendStr(p, current.boost ? "BOOST" : "NORM");
+                p = appendStr(p, gearText(current.gear));
+                color = current.gear == GearDisplay::Normal ? ui::kGreen :
+                        current.gear == GearDisplay::Boost ? ui::kYellow : ui::kOrange;
                 break;
             case Buffer:
             {

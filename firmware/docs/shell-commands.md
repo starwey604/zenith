@@ -82,7 +82,8 @@ ui_stat
 | `cap_set <使能> <W>` | 使能填 0 或 1，设置 DATA[2] 为 0–255 W。启用裁判同步时该值可能被更新。 |
 | `cap_power <W>` | 设置本地目标 0–500 W，自动进入手动模式。用 `cap_auto on` 恢复自动计算。触发[自动降档](../README.md#自动降档)后，高于基础上限的手动设置不能绕过保护。 |
 | `cap_auto on/off` | 切换自动计算与手动目标。自动模式按基础上限和有效加速量计算。 |
-| `cap_gear_force on/off` | **仅限测试**。on 选择加速档，同时绕过安全层 `protect` 的降额与 255 W 手动上限，使 300 W 预设真正成为四轮功率目标；四轮总功率限幅也被跳过，低缓冲时不降额。需驱动已解锁、裁判在线、超电在线可用、未处于低电量或能量保持且超电已使能。急停、失联、车轮故障、裁判离线、超电不可用、低电量或关闭会取消测试，恢复后须重新开启。off 回常规档并恢复功率控制。用 `cap_pwr_stat` 查看最近一帧的 `wheel_limit=BYPASS(TEST)` 和采样年龄，`reference_only` 为 300 W 预设目标。单轮电流、制动限制和超电板自身保护仍有效。 |
+| `cap_gear_force on/off` | **仅限测试**。驱动已解锁、四轮正常、裁判在线且超电可用并电量充足时，on 申请跳过四轮总功率限幅，低缓冲也不降额。UI 显示 `TEST`，`cap_pwr_stat` 显示 `wheel_limit=BYPASS(TEST)`，`reference_only` 仅为参考值。off 恢复常规档。急停、失联、车轮故障、超电保护、退出驱动、进入云台或台架均取消测试，恢复后需重新申请。 |
+| 测试期间的配置互斥 | 测试排队或生效时拒绝 `cap_power`、`cap_auto`、`cap_boost`、`cap_set 1`、`cap_ref`、`ref_sim`、`outer` 和 `outer_gain`。先执行 `cap_gear_force off` 并确认退出，再重新配置。允许禁用超电和只读查询。保护停机时 `wheel_limit=STOPPED`，零值为指令和模型输出，不代表实测电流。 |
 | `cap_gear on/off` | 申请加速档或常规档。底盘下一周期复核，超电离线、不可用、关闭、低电量或低缓冲时不能升档。用 `cap_pwr_stat` 确认。 |
 | `cap_boost <W>` | 设置加速增量 0–300 W。 |
 | `cap_alarm on/off` | 控制超电离线蜂鸣提醒。 |

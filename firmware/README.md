@@ -172,7 +172,11 @@ git switch -c firmware/chassis firmware/main
 
 `cap_boost` 可改常规档加速量，`cap_power` 和 `cap_auto` 可用于手动调试。保护期间超过基础上限的手动目标会回退到常规预设。核对时先执行 `cap_diag`，再执行 `cap_pwr_stat` 和 `outer_stat`。
 
-`cap_gear_force on` 仅供测试：它同时绕过安全层 `protect` 的降额和 255 W 手动上限，使加速档的 300 W 预设真正下发；低缓冲不取消、也不降额。超电不可用、低电量/能量保持、关闭超电、裁判离线、驱动未解锁、急停或车轮故障会取消测试，恢复后须重新开启。`cap_gear_force off` 回常规档并恢复保护。
+上电前 1.2 秒只对尚未收到首帧的车轮静默等待。四轮反馈未齐时保持零输出，已上线车轮掉线、过温、电机错误或 CAN 故障立即触发保护。急停和故障恢复观察期间，`cap_pwr_stat` 持续发布 `STOPPED` 和零电流指令。
+
+`cap_gear_force on` 仅供测试。Debug 和 Release 均默认关闭，只有 Shell 可申请开启。测试时跳过四轮总功率限幅，低缓冲也不降额，300 W 仅为本地参考预设，超电 DATA[2] 仍按原策略发送。超电不可用、低电量、能量保持、关闭超电、裁判离线、急停、车轮故障或退出遥控及键鼠驱动都会取消测试。恢复后须重新开启。`cap_gear_force off` 回常规档并恢复功率控制。
+
+UI 用绿色 `NORM`、黄色 `BOOST`、橙色 `TEST` 和橙色 `SAFE` 区分常规、加速、不限功率测试和保护停机。测试期间的 Shell 互斥规则见 [Shell 命令指南](docs/shell-commands.md)。
 
 加速档同时放开速度上限（按轮速 40 rad/s 折算）：
 
