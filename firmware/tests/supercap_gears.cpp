@@ -215,8 +215,57 @@ static void checkDriveSafety()
     for (unsigned i=0;i<4;i++) CHECK(!p.cmd_raw[i] && !p.limited_raw[i]);
 }
 
+static void checkSprint()
+{
+    using chassis_safety::SprintPeak;
+    SuperCapState cap{};
+    cap.low_buffer = true;
+    zenith::power::ChassisPowerLimiter limiter;
+    const auto start = UINT32_MAX - 81U;
+    SprintPeak s{};
+    s.apply(start-2,0,35,cap,true,false,false);
+    for (unsigned ms=0;ms<=1000;ms+=2)
+    {
+        const float w = s.apply(start+ms,1,35,cap,true,false,false);
+        const float expected = ms<=100 ? 30.f : ms>=300 ? 35.f : 30.f+(ms-100)*0.025f;
+        CHECK(std::abs(w-expected)<0.001f);
+        const float rpm = std::min(3000.f,10.f*ms);
+        const auto r = limiter.limit({7500,-7500,-7500,7500},{rpm,-rpm,-rpm,rpm},w);
+        CHECK(r.was_limited==(r.predictedinitialpower_w>w));
+        CHECK(r.predictedlimitedpower_w<=w+0.01f);
+        if (ms==0) CHECK(!r.was_limited && r.limitedrawcurrent[0]==7500);
+        if (ms>=100) CHECK(r.was_limited);
+    }
+    s = {};
+    for (unsigned i=0;i<=50;++i)
+        CHECK(s.apply(i*10,i*0.02f,35,cap,true,false,false)==35);
+    CHECK(s.apply(502,0,35,cap,true,false,false)==35);
+    CHECK(s.apply(504,1,35,cap,true,false,false)==30);
+    CHECK(s.apply(506,1,35,cap,true,false,true)==35);
+    CHECK(s.apply(508,0,35,cap,true,false,true)==35);
+    CHECK(s.apply(510,1,28,cap,true,false,false)==28);
+    CHECK(s.apply(512,1,35,cap,true,true,false)==35);
+    CHECK(s.apply(514,1,35,cap,true,false,false)==35);
+    CHECK(s.apply(516,0,35,cap,true,false,false)==35);
+    CHECK(s.apply(518,1,35,cap,true,true,false)==35);
+    CHECK(s.apply(520,1,35,cap,false,false,false)==35);
+    CHECK(s.apply(522,1,35,cap,true,false,false)==30);
+    cap.online = true;
+    CHECK(s.apply(524,1,40,cap,true,false,false)==40);
+    cap.online = false;
+    CHECK(s.apply(526,1,35,cap,true,false,false)==35);
+    CHECK(s.apply(528,0,35,cap,true,false,false)==35);
+    CHECK(s.apply(530,1,32,cap,true,false,false)==30);
+    CHECK(s.apply(730,1,32,cap,true,false,false)==32);
+    cap.low_buffer = false;
+    CHECK(s.apply(732,1,43,cap,true,false,false)==43);
+    CHECK(s.apply(734,0,43,cap,true,false,false)==43);
+    CHECK(s.apply(736,1,43,cap,true,false,false)==43);
+}
+
 int main()
 {
+    checkSprint();
     CHECK(init() && !requestGear(true));
     setRefereeOnline(true);
     cycle();
@@ -241,8 +290,47 @@ int main()
     cycle(); shiftUp();
     for(int i=0;i<99;++i) cycle(-1);
     CHECK(fastGear());
-    cycle(-1); checkLimit(50,"CAP OFF");
+    cycle(-1); checkLimit(43,"CAP OFF");
+    // Simulate sustained four-wheel rotation for 5 s without cap feedback.
+    zenith::power::ChassisPowerLimiter spin_limiter;
+    const auto checkSpin = [&](float buffer_j, float expected_w) {
+        for (int i=0;i<2500;++i)
+        {
+            cycle(-1,buffer_j);
+            const auto d = powerDecision();
+            CHECK(d.target_w==expected_w && d.referee_limit_w==50 && d.protected_limit);
+            const auto spin = spin_limiter.limit({6000,-6000,6000,-6000},
+                                                 {4000,-4000,4000,-4000},d.target_w);
+            CHECK(spin.was_limited && spin.predictedlimitedpower_w<=expected_w+0.01f);
+        }
+    };
+    checkSpin(60,43);
+    cycle(-1,30); checkLimit(43,"CAP OFF");
+    cycle(-1,29); checkLimit(35,"CAP OFF");
+    checkSpin(0,35);
+    cycle(-1,-1); checkLimit(35,"CAP OFF");
+    cycle(-1,40); checkLimit(35,"CAP OFF");
+    cycle(-1,41); checkLimit(43,"CAP OFF");
+    setPowerLimit(45);
+    cycle(-1,0); checkLimit(35,"CAP OFF");
+    setPowerLimit(50);
+    setRefereeOnline(false);
+    cycle(-1,29); checkLimit(32,"CAP OFF");
+    cycle(-1,41); checkLimit(40,"CAP OFF");
+    setRefereeOnline(true);
+    setPowerLimit(38);
+    cycle(-1); checkLimit(38,"CAP OFF");
+    setPowerLimit(50);
+    setPTarget(35); setAuto(false);
+    cycle(-1); CHECK(powerDecision().target_w==35);
+    setAuto(true);
+    // Allow one complete 100 Hz transmit interval after restoring DATA[2].
+    for (int i=0;i<5;++i) cycle(-1);
+    checkLimit(43,"CAP OFF");
     CHECK(Bus::tx[2]==50 && Bus::count==(test_ms-1)/10);
+    cycle(-1,0); checkLimit(35,"CAP OFF");
+    cycle(80,0); checkLimit(40,"LOW BUF");
+    cycle(); CHECK(!fastGear() && powerDecision().target_w==100);
     cycle(); shiftUp();
     setCommand(false,50);
     cycle(); checkLimit(50,"CAP DIS");

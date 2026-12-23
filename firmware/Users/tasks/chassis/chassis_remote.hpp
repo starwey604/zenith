@@ -25,6 +25,7 @@ struct State
     island::RemoteMode climb{};
     island::Interlock interlock{};
     bool was_bench = false;
+    float translation_demand = 0.0f;
     std::uint32_t last_frame_ms = 0;
     int dial_zone = 1;
     // 键鼠
@@ -50,8 +51,7 @@ struct State
     // 遥控断线音效 / 灯效
     bool          remote_was_online    = false;
     std::uint32_t remote_lost_led_until = 0;
-    std::size_t   melody_index         = 0;
-    std::uint32_t melody_next_ms       = 0;
+    bool          remote_seen          = false;
         // 断线防抖：换档瞬间可能丢几帧，必须持续离线才告警
         std::uint32_t offline_since_ms     = 0;
         bool          loss_announced       = false;

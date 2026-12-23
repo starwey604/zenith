@@ -3,6 +3,24 @@
 #include "cmd_queue.hpp"
 #include "cmsis_os2.h"
 #include "tim.h"
+#include "melody.hpp"
+#include "chassis_cmd.hpp"
+#include <atomic>
+
+namespace {
+std::atomic<melody::Request> pending{melody::Request::None};
+std::atomic<bool> remote_loss{false};
+}
+
+void melody::setRemoteLoss(bool lost)
+{
+    remote_loss.store(lost);
+}
+
+void melody::request(Request value)
+{
+    pending.store(value);
+}
 
 // Task states
 enum BuzzerTaskState
@@ -26,19 +44,20 @@ extern "C" void StartBuzzerTask(void* argument)
     auto buzzer = Buzzer(&htim12, TIM_CHANNEL_2);
 
     BuzzerTaskContext ctx{};
+    melody::Player player{};
+    melody::Automatic automatic{};
     ctx.state = STATE_IDLE;
     ctx.times_remaining = 0;
     ctx.delay_counter = 0;
 
     uint32_t last_wake_time = osKernelGetTickCount();
 
-    // 开机测试音已移除：它只是调试遗留，每次上电都会响 9 声，容易和真正的报警混淆。
-    // 需要自检音时用 shell 命令：buzzer <tone> <times> <duration>
-
     /* Infinite loop */
     for (;;)
     {
-        constexpr uint32_t TASK_PERIOD_MS = 50;
+        constexpr uint32_t TASK_PERIOD_MS = 50, MUSIC_PERIOD_MS = 5;
+        const auto music = automatic.select(pending.exchange(melody::Request::None),
+                                            remote_loss.load(), chassis_cmd::alarmSound(), player.current);
         const uint32_t current_time = osKernelGetTickCount();
         const uint32_t elapsed = current_time - last_wake_time;
 
@@ -54,6 +73,8 @@ extern "C" void StartBuzzerTask(void* argument)
             {
                 // Try to receive a command from queue (non-blocking)
                 const osStatus_t status = cmd::get(ctx.current_cmd, 0);
+                // Music never occupies an alarm queue slot. Any queued tone cancels it.
+                player.tick(buzzer, current_time, music, status != osErrorResource);
                 if (status == osOK)
                 {
                     // command received
@@ -114,6 +135,6 @@ extern "C" void StartBuzzerTask(void* argument)
         }
 
         last_wake_time = current_time;
-        osDelay(TASK_PERIOD_MS);
+        osDelay(player.active ? MUSIC_PERIOD_MS : TASK_PERIOD_MS);
     }
 }

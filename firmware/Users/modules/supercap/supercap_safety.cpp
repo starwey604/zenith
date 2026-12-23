@@ -10,6 +10,8 @@ constexpr float kDefaultRefereeLimitW = 50.0f;
 constexpr float kMinRefereeLimitW = 30.0f;
 constexpr float kMaxRefereeLimitW = 255.0f;
 constexpr float kOfflineMarginW = 10.0f;
+constexpr float kCapOfflineCeilingW = 43.0f;
+constexpr float kCapOfflineLowBufferCeilingW = 35.0f;
 
 constexpr float kBufferScale = 0.80f;
 // cap_power accepts 0..500 W; only the TEST bypass may use values above 255 W.
@@ -38,16 +40,22 @@ static constexpr Decision decide(const Input& input, const float requested_boost
     const float base = std::max(kMinRefereeLimitW, out.referee_limit_w - margin);
     const bool low_buffer = input.low_buffer ||
                             (input.buffer_valid && input.buffer_energy_j < kLowBufferJ);
-    const bool protect = !input.cap_online || !input.cap_available || input.energy_hold ||
+    const bool protect = !input.cap_available || input.energy_hold ||
                          input.low_energy || input.energy_pct < kLowPct || input.energy_pct > 100 ||
                          low_buffer;
     const float manual_max = input.test_bypass ? kMaxTestTargetW : kMaxRefereeLimitW;
     const float manual = std::isfinite(input.manual_w)
         ? std::clamp(input.manual_w, 0.f, manual_max) : 0.f;
-    if (protect && !input.test_bypass)
+    if (!input.cap_online || (protect && !input.test_bypass))
     {
         out.protected_limit = true;
         out.target_w = low_buffer ? base * kBufferScale : base;
+        // Cap the local budget after derating. Keep the referee limit and DATA[2] intact.
+        if (!input.cap_online)
+        {
+            const float ceiling = low_buffer ? kCapOfflineLowBufferCeilingW : kCapOfflineCeilingW;
+            out.target_w = std::min(out.target_w, ceiling);
+        }
         if (input.manual) out.target_w = std::min(out.target_w, manual);
         return out;
     }
@@ -118,6 +126,8 @@ static constexpr bool checkTestBypass()
     in.energy_pct = 0;
     in.buffer_valid = true;
     in.buffer_energy_j = 0;
+    if (decide(in, 50).target_w != 35) return false;
+    in.cap_online = true;
     const auto bypass = decide(in, 50);
     if (bypass.target_w != 300 || bypass.protected_limit || bypass.boost_w != 0 ||
         bypass.conservative || !bypass.discharge_allowed)

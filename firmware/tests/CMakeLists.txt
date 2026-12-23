@@ -17,6 +17,8 @@ else()
 endif()
 
 enable_testing()
+add_executable(buzzer_melody buzzer_melody.cpp)
+add_test(NAME buzzer_melody COMMAND buzzer_melody)
 add_test(NAME sc3_power_limiter COMMAND sc3_power_limiter)
 
 add_executable(island_rx island_rx.cpp)

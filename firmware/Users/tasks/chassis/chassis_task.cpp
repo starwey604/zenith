@@ -8,6 +8,7 @@
 #include "chassis_fault.hpp"
 #include "chassis_helpers.hpp"
 #include "chassis_remote.hpp"
+#include "chassis_safety.hpp"
 #include "tactical_state.hpp"
 #include "cmd_queue.hpp"
 #include "cmsis_os2.h"
@@ -68,6 +69,7 @@ extern "C" void StartChassisTask(void*)
 
     static FaultMonitor fault_monitor{};
     static chassis_remote::State       remote_state{};
+    static chassis_safety::SprintPeak sprint{};
     static zenith::power::ChassisPowerLimiter power_limiter{};
 
     // DWT 计时器（measureDt 依赖）
@@ -197,6 +199,7 @@ extern "C" void StartChassisTask(void*)
         const bool drive_ready = drove_remote && remote_state.gate.stage == chassis_remote::DriveGate::Stage::ready &&
                                  !chassis_cmd::benchOverride() && !stopped;
         supercap::poll(now_ms, drive_ready);
+        if (!drove_remote) sprint = {.last_ms = now_ms};
         drove_remote = false;
         static float p_target_slew_w = 60.0f;
         // Clear any old fast budget even when disarmed or waiting for a fresh remote.
@@ -487,6 +490,7 @@ extern "C" void StartChassisTask(void*)
             // 1. 对 4 轮运行速度 PID，只算电流、不写槽。
             std::array<float, 4> cmd_a{};
             std::array<float, 4> rotor_rpm{};
+            bool braking = false;
             for (std::size_t i = 0; i < std::size(wheels); ++i)
             {
                 auto& wheel = wheels[i];
@@ -494,13 +498,14 @@ extern "C" void StartChassisTask(void*)
                 const float cmd = speedWithDeadband(wheel_targets[i]);
                 // 真实转速永远要读，即使本帧不出力（功率模型需要它算空载项）
                 rotor_rpm[i] = static_cast<float>(wheel.extendedFeedback().rotor_rpm);
+                const float measured = wheel.feedback().speed_rad_s;
                 if (chassis_def::kResetIntegralOnZeroTarget && cmd == 0.0f)
                 {
                     // 目标为 0 但车还在动：让速度环出反向电流制动，不能直接断电，
                     // 否则松杆后靠地面摩擦慢慢停，会滑出去一段距离。
-                    const float measured = wheel.feedback().speed_rad_s;
                     if (std::fabs(measured) > chassis_def::kStopSpeedRadS)
                     {
+                        braking = true;
                         wheel.setSpeedRadPerSec(0.0f);
                         wheel.applyVelocityCap(chassis_def::kBrakeCurrentA);
                         cmd_a[i] = wheel.computeCurrentA(dt_s, false);
@@ -516,6 +521,8 @@ extern "C" void StartChassisTask(void*)
                 if (!last_was_limited)
                     wheel.applyVelocityCap(-1.0f);   // 解除上周期收紧的钳位
                 cmd_a[i] = wheel.computeCurrentA(dt_s, last_was_limited);
+                if (std::fabs(measured) > chassis_def::kStopSpeedRadS && cmd_a[i] * measured < 0.f)
+                    braking = true;
             }
 
             // 2. 把安培换算成 C620 raw，送进功率限制器。
@@ -524,7 +531,9 @@ extern "C" void StartChassisTask(void*)
             for (std::size_t i = 0; i < 4; ++i)
                 cmd_raw[i] = cmd_a[i] * kInv;
 
-            const float p_target = p_target_now;
+            const float p_target = sprint.apply(now_ms, remote_state.translation_demand, p_target_now,
+                                                sc_now, drove_remote && !test_unlimited,
+                                                snapshot.spin_mode, braking);
             using zenith::power::PowerMode;
             const auto mode = test_unlimited ? PowerMode::TestMonitorOnly : PowerMode::Enforce;
             const auto lim = power_limiter.limit(cmd_raw, rotor_rpm, p_target, mode);
@@ -553,7 +562,7 @@ extern "C" void StartChassisTask(void*)
             pls.cmd_raw             = cmd_raw;
             pls.limited_raw         = lim.limitedrawcurrent;
             // SC5 外环观测量（drive_all 路径最终值）
-            pls.p_eff_w             = p_target_now;
+            pls.p_eff_w             = p_target;
             pls.p_meas_lpf_w        = power_outer::diag().filtered_w;
             pls.outer_correction_w  = -power_outer::trimW();
             pls.outer_loop_on       = power_outer::enabled();

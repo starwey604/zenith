@@ -4,4 +4,5 @@ target_link_libraries(zenith_buzzer_task PUBLIC
         stm32cubemx
         buzzer
         zenith_cmd
+        zenith_chassis_cmd
 )
