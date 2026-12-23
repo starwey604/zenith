@@ -11,9 +11,11 @@
 #include "dji_m3508.hpp"
 #include "fdcan.h"
 #include "logging.h"
+#include "melody.hpp"
 #include "power_outer.hpp"
 #include "state.hpp"
 #include "supercap.hpp"
+#include <algorithm>
 #include <cmath>
 
 namespace chassis_remote {
@@ -206,6 +208,7 @@ bool step(State& s,
           bool& drive_all)
 {
     drive_all = false;
+    s.translation_demand = 0.0f;
 
     auto remote = state::get<RemoteState>();
     // Check the HAL clock directly even if the receiver task has stalled.
@@ -240,7 +243,7 @@ bool step(State& s,
     }
 
     // 断线判定带 300 ms 防抖：换档位时遥控可能短暂丢帧，
-    // 不能一丢帧就播小星星（之前换档就响就是这个原因）。
+    // Do not treat the initial wait for a transmitter as a disconnect.
     constexpr std::uint32_t kLossDebounceMs = 300u;
     if (!remote.online)
     {
@@ -251,35 +254,25 @@ bool step(State& s,
         if (long_enough && !s.loss_announced)
         {
             s.loss_announced        = true;
-            s.melody_index          = 0;
-            s.melody_next_ms        = now_ms;
+            if (s.remote_seen) melody::setRemoteLoss(true);
             s.remote_lost_led_until = now_ms + 2000u;
             state::write(LedState{true, 0, 200, 0});
-            log_wrn("[chassis] remote lost: motors off (playing xiaoxingxing, green flash)");
+            log_wrn("[chassis] remote offline: motors off (green flash)");
         }
     }
     else
     {
+        s.remote_seen = true;
         if (s.loss_announced)
+        {
+            melody::setRemoteLoss(false);
             log_inf("[chassis] remote back online (switch=%u)",
                     static_cast<unsigned>(remote.switch_state));
+        }
         s.offline_since_ms = 0;
         s.loss_announced   = false;
     }
     s.remote_was_online = remote.online;
-
-    // 小星星旋律（尊重 buzzer off：静音时不排队）
-    if (chassis_cmd::alarmSound() && s.melody_index < kTwinkleCount)
-    {
-        if (static_cast<std::int32_t>(now_ms - s.melody_next_ms) >= 0)
-        {
-            const MelodyNote& note = kTwinkle[s.melody_index++];
-            chassis_cmd::noteAlarmSource(3);
-            (void)cmd::push(BuzzerCmd{.tone = note.tone, .times = 1,
-                                       .duration = note.duration});
-            s.melody_next_ms = now_ms + note.duration + note.gap;
-        }
-    }
 
     if (s.remote_lost_led_until != 0 &&
         static_cast<std::int32_t>(now_ms - s.remote_lost_led_until) >= 0)
@@ -507,6 +500,8 @@ bool step(State& s,
             .vy_m_s   = -remote.rx * limits.linear,
             .vw_rad_s = -remote.lx * limits.yaw,
         };
+        // Sample driver input before yaw, spin and position compensation.
+        s.translation_demand = std::max(std::fabs(twist.vx_m_s), std::fabs(twist.vy_m_s)) / limits.linear;
 
         // 是否在给指令，必须在 applyYaw 之前判断：用补偿后的 twist 会让航向补偿
         // 一输出 vw≠0 就把位置保持打断、参考点丢失。

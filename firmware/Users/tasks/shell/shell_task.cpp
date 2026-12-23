@@ -5,6 +5,7 @@
 #include "shell_task.hpp"
 #include "cmds_chassis.hpp"
 #include "cmds_system.hpp"
+#include "melody.hpp"
 
 #include "cmsis_os2.h"
 #include "logging.h"
@@ -23,6 +24,18 @@ namespace
     using namespace shell_chassis;
     using namespace shell_system;
 
+    void cmd_music(std::string_view arg)
+    {
+        using melody::Request;
+        if (arg == "badapple") melody::request(Request::BadApple);
+        else if (arg == "tori") melody::request(Request::Tori);
+        else if (arg == "low") melody::request(Request::Low);
+        else if (arg == "high") melody::request(Request::High);
+        else if (arg == "stop") melody::request(Request::Stop);
+        else { log_err("music tori|badapple|low|high|stop"); return; }
+        log_inf("[music] request sent (alarms take priority)");
+    }
+
     constexpr windshell::Command CMD_TABLE[] = {
         // 系统 / 硬件
         windshell::make_command<cmd_sys_info>   ("info",         "info"),
@@ -36,6 +49,7 @@ namespace
         windshell::make_command<cmd_can_rate>    ("can_rate",     "can_rate  (reset counters, measure 1 s)"),
         windshell::make_command<cmd_power_status>("power_status", "power_status"),
         windshell::make_command<cmd_send_buzzer> ("buzzer",       "buzzer <tone> <times> <duration_ms>"),
+        windshell::make_command<cmd_music>       ("music",        "music tori|badapple|low|high|stop"),
         windshell::make_command<cmd_flash_test>  ("flash_test",   "flash_test (erases sector 0x007FE000)"),
         windshell::make_command<cmd_kv_set>      ("kv_set",       "kv_set <key> <value>"),
         windshell::make_command<cmd_kv_get>      ("kv_get",       "kv_get <key>"),

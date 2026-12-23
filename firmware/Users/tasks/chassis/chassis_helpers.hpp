@@ -98,20 +98,6 @@ struct AlarmPattern
     std::uint16_t duration;
 };
 
-struct MelodyNote
-{
-    std::uint8_t  tone;
-    std::uint16_t duration;
-    std::uint16_t gap;
-};
-
-constexpr MelodyNote kTwinkle[] = {
-    {1,170,40},{1,170,40},{5,170,40},{5,170,40},{6,170,40},
-    {6,170,40},{5,340,90},{4,170,40},{4,170,40},{3,170,40},
-    {3,170,40},{2,170,40},{2,170,40},{1,380,0},
-};
-constexpr std::size_t kTwinkleCount = sizeof(kTwinkle) / sizeof(kTwinkle[0]);
-
 // ---- 故障辅助函数 -----------------------------------------------------------
 
 inline AlarmPattern alarmFor(const std::uint8_t flags, const std::uint8_t wheel_mask)
