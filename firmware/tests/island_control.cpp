@@ -313,6 +313,16 @@ static void drive()
     CHECK(chassis_def::driveLimits(false).yaw==2.5f);
     CHECK(std::abs(chassis_def::driveLimits(true).linear-3.04f)<0.001f);
     CHECK(std::abs(chassis_def::driveLimits(true).yaw-7.6f)<0.001f);
+    for (bool fast : {false,true}) {
+        const auto protect = chassis_def::driveLimits(fast,true);
+        CHECK(protect.linear==1.2f && protect.yaw==2.5f);
+        float x=protect.linear, y=-protect.linear;
+        chassis_def::clampProtectedTranslation(x,y);
+        CHECK(x>0 && x==-y && std::abs(std::sqrt(x*x+y*y)-1.2f)<0.00001f);
+        x=0.f; y=-0.6f;
+        chassis_def::clampProtectedTranslation(x,y);
+        CHECK(x==0.f && y==-0.6f);
+    }
     island::RemoteMode m{};
     CHECK(!m.update(true,true,true,false,true,0,Phase::Disabled,0,false));
     CHECK(!m.selected && !m.request.authorized);

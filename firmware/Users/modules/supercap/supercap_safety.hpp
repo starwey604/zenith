@@ -17,6 +17,11 @@ constexpr bool nextHold(bool held, std::uint8_t pct, bool available)
 // One latch per source. Missing samples can neither set nor clear a threshold.
 inline constexpr unsigned kLowPct = 15, kRecoverPct = 20;
 inline constexpr float kLowBufferJ = 30.f, kRecoverBufferJ = 40.f;
+// Availability includes the local enable command. Low reserves only lock boost.
+constexpr bool noAssist(bool online, bool available, unsigned pct)
+{
+    return !online || !available || pct > 100U;
+}
 struct Protection {
     bool low_energy{}, low_buffer{};
     bool unavailable{true};
@@ -63,6 +68,7 @@ struct Decision {
     bool conservative{true};
     bool discharge_allowed{false};
     bool protected_limit{false};
+    bool sprint_derate{false};
 };
 
 inline float slew(float previous, const Decision& d, float step)

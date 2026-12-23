@@ -10,8 +10,11 @@ constexpr float kDefaultRefereeLimitW = 50.0f;
 constexpr float kMinRefereeLimitW = 30.0f;
 constexpr float kMaxRefereeLimitW = 255.0f;
 constexpr float kOfflineMarginW = 10.0f;
-constexpr float kCapOfflineCeilingW = 43.0f;
-constexpr float kCapOfflineLowBufferCeilingW = 35.0f;
+// 无超电辅助时的强制上限。实测功率 = 模型预测 + 模型误差 + 电路基底。
+// 轻载误差约 +2 W，高电流/堵转约 +8~10 W。
+// 上限设 40 W（预留 10 W 裕量），保证最坏情况下裁判实测 ≤ 50 W。
+constexpr float kNoAssistCeilingW = 40.0f;
+constexpr float kNoAssistLowBufferCeilingW = 35.0f;
 
 constexpr float kBufferScale = 0.80f;
 // cap_power accepts 0..500 W; only the TEST bypass may use values above 255 W.
@@ -40,20 +43,26 @@ static constexpr Decision decide(const Input& input, const float requested_boost
     const float base = std::max(kMinRefereeLimitW, out.referee_limit_w - margin);
     const bool low_buffer = input.low_buffer ||
                             (input.buffer_valid && input.buffer_energy_j < kLowBufferJ);
-    const bool protect = !input.cap_available || input.energy_hold ||
-                         input.low_energy || input.energy_pct < kLowPct || input.energy_pct > 100 ||
+    // cap_available includes the local enable switch and the board's availability flag.
+    const bool no_assist = noAssist(input.cap_online, input.cap_available, input.energy_pct);
+    const bool protect = input.energy_hold ||
+                         input.low_energy || input.energy_pct < kLowPct ||
                          low_buffer;
     const float manual_max = input.test_bypass ? kMaxTestTargetW : kMaxRefereeLimitW;
     const float manual = std::isfinite(input.manual_w)
         ? std::clamp(input.manual_w, 0.f, manual_max) : 0.f;
-    if (!input.cap_online || (protect && !input.test_bypass))
+    if (no_assist || (protect && !input.test_bypass))
     {
         out.protected_limit = true;
+        // 电容无法助力（掉线 / 不可用 / 低能量 / 低缓冲）时，起步 30→35 W 与
+        // 反向 28→35 W 瞬态削峰必须全程参与；之前只在低缓冲时启用，
+        // 超电掉线但缓冲未低时不削峰，是反向/堵转超功率的漏点之一。
+        out.sprint_derate = true;
         out.target_w = low_buffer ? base * kBufferScale : base;
         // Cap the local budget after derating. Keep the referee limit and DATA[2] intact.
-        if (!input.cap_online)
+        if (no_assist)
         {
-            const float ceiling = low_buffer ? kCapOfflineLowBufferCeilingW : kCapOfflineCeilingW;
+            const float ceiling = low_buffer ? kNoAssistLowBufferCeilingW : kNoAssistCeilingW;
             out.target_w = std::min(out.target_w, ceiling);
         }
         if (input.manual) out.target_w = std::min(out.target_w, manual);
@@ -128,6 +137,8 @@ static constexpr bool checkTestBypass()
     in.buffer_energy_j = 0;
     if (decide(in, 50).target_w != 35) return false;
     in.cap_online = true;
+    if (decide(in, 50).target_w != 35 || !decide(in, 50).sprint_derate) return false;
+    in.cap_available = true;
     const auto bypass = decide(in, 50);
     if (bypass.target_w != 300 || bypass.protected_limit || bypass.boost_w != 0 ||
         bypass.conservative || !bypass.discharge_allowed)

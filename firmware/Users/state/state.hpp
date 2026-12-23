@@ -92,7 +92,7 @@ struct ChassisState
     uint32_t fault_healthy_ms;
     // SC6 战术状态（zenith::tactical::State 的数值），带优先级与滞回
     uint8_t tactical_state;
-    bool keyboard_mode, spin_mode, fast_gear, test_unlimited;
+    bool keyboard_mode, spin_mode, fast_gear, test_unlimited, protection_gear;
     bool island_active; // Action requested, independent of motor presence or tactical priority.
 };
 
@@ -222,7 +222,7 @@ struct PowerLimitState
     float p_pred_initial_w;     // 限制前四轮预测总功率（W）
     float p_pred_limited_w;     // 限制后四轮预测总功率（W）
     float scale_factor;         // 本周期缩放系数（1.0 = 未限）
-    bool  auto_mode, fast_gear; // Same cycle as the current and limit diagnostics.
+    bool  auto_mode, fast_gear, protection_gear; // Same cycle as the current and limit diagnostics.
     bool  stopped;              // Fresh zero-output snapshot during drive inhibition.
     bool  test_unlimited;       // P_target is diagnostic only during the wheel power test.
     bool  was_limited;          // 本周期是否触发了限幅

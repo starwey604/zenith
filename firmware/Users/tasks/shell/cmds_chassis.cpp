@@ -997,7 +997,7 @@ namespace shell_chassis
                 static_cast<unsigned long>(age));
         log_inf("  mode=%s  gear=%s  force=%s  ref(DATA[2])=%.0f W  boost_eff=%.0f W  energy=%.0f%%",
                 pls.auto_mode ? "auto" : "MANUAL",
-                pls.fast_gear ? "FAST" : "NORMAL",
+                pls.protection_gear ? "PROTECT" : (pls.fast_gear ? "FAST" : "NORMAL"),
                 pls.test_unlimited ? "ON" : "OFF",
                 static_cast<double>(pls.p_ref_w),
                 static_cast<double>(pls.boost_eff_w),

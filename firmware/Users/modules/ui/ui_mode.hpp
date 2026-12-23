@@ -2,11 +2,12 @@
 
 namespace ui_dashboard
 {
-    enum class GearDisplay { Normal, Boost, Test, Safe };
+    enum class GearDisplay { Normal, Boost, Test, Safe, Protect };
 
-    constexpr GearDisplay gearDisplay(bool fault, bool unlimited, bool fast)
+    constexpr GearDisplay gearDisplay(bool fault, bool unlimited, bool fast, bool protect = false)
     {
         if (fault) return GearDisplay::Safe;
+        if (protect) return GearDisplay::Protect;
         if (unlimited) return GearDisplay::Test;
         return fast ? GearDisplay::Boost : GearDisplay::Normal;
     }
@@ -17,6 +18,7 @@ namespace ui_dashboard
         {
             case GearDisplay::Test: return "TEST";
             case GearDisplay::Safe: return "SAFE";
+            case GearDisplay::Protect: return "PROT";
             case GearDisplay::Boost: return "BOOST";
             default: return "NORM";
         }

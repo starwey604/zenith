@@ -4,6 +4,7 @@
 
 #include "drive_gate.hpp"
 #include "chassis_helpers.hpp"
+#include "protected_drive.hpp"
 #include "island_remote.hpp"
 #include "chassis_keyboard.hpp"
 #include "MecanumSolver.hpp"
@@ -25,7 +26,8 @@ struct State
     island::RemoteMode climb{};
     island::Interlock interlock{};
     bool was_bench = false;
-    float translation_demand = 0.0f;
+    chassis_safety::Translation translation_demand{};
+    chassis_safety::ProtectedDrive protected_drive{};
     std::uint32_t last_frame_ms = 0;
     int dial_zone = 1;
     // 键鼠
