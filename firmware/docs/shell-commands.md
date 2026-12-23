@@ -132,10 +132,10 @@ ui_stat
 | `wheelhold on/off` | 开关车轮保持。 |
 | `poshold on/off` | 开关摇杆回中后返回保持点的功能。 |
 | `spin` | 查看小陀螺波形和参数。 |
-| `spin_wave const/sine/bias/fusion` | 选择恒速、正弦、偏置或融合波形。 |
+| `spin_wave const/sine/bias/fusion` | 选择恒速、正弦、偏置或融合波形。开机默认 `fusion`，保护档自动回退到同向单正弦 `bias`，超电恢复后自动切回。 |
 | `spin_rate <rad/s>` | 设置基础角速度 0–7 rad/s。 |
 | `spin_sine <幅值> <频率>` | 幅值 0–4 rad/s，频率 0.05–3 Hz。 |
-| `spin_fusion <幅值> <时间倍率>` | 幅值 0–4 rad/s，时间倍率 0.1–5。 |
+| `spin_fusion <幅值> <时间倍率>` | 幅值 0–4 rad/s，时间倍率 0.1–5。开机默认 1.5 和 2.0，与 `spin_sine` 的单正弦参数独立。 |
 
 ## 7. 蜂鸣器、指示灯与存储
 

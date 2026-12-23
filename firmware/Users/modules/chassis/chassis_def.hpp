@@ -116,10 +116,12 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
     constexpr float kSpinMinRadS = 2.0f;
     constexpr float kSpinRateSlewRadS2 = 20.0f; // 只限加速，减速立即生效
 
-    // 正弦：sine 过零会停住；bias 在 [rate, rate+amp] 起伏、不过零（默认）。
+    // Single-sine fallback and independent three-harmonic defaults.
     constexpr float kSpinSineAmpRadS = 1.0f;
     constexpr float kSpinSineFreqHz  = 0.5f;
-    constexpr std::uint8_t kSpinWaveDefault = 2; // 0 const / 1 sine / 2 bias
+    constexpr float kSpinFusionAmpRadS = 1.5f;
+    constexpr float kSpinFusionScale = 2.0f;
+    constexpr std::uint8_t kSpinWaveDefault = 3; // 0 const / 1 sine / 2 bias / 3 fusion
 
 
     // 反馈超时：超过这个时间没有收到 C620 回帧就判定该轮掉线。

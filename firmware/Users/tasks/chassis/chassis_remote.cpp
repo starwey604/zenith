@@ -24,7 +24,8 @@ namespace {
 
 // 小陀螺波形状态。只有 chassis 任务调用 step()，不需要加锁。
 // 相位用累加实现（不用 now_ms 直接算正弦，32 位 tick 大了会丢精度）。
-chassis_cmd::SpinTuning g_spin_tuning{};
+chassis_cmd::SpinTuning g_spin_requested{};
+chassis_cmd::SpinWave g_previous_wave{};
 bool  g_spin_tuning_init = false;
 float g_spin_phase       = 0.0f;
 bool  g_spin_entered     = false;
@@ -535,53 +536,55 @@ bool step(State& s,
             // shell 改完立即生效（takeSpin 只返回一次）
             if (!g_spin_tuning_init)
             {
-                g_spin_tuning      = chassis_cmd::spin();
+                g_spin_requested   = chassis_cmd::spin();
                 g_spin_tuning_init = true;
             }
             chassis_cmd::SpinTuning new_tuning{};
             if (chassis_cmd::takeSpin(new_tuning))
             {
-                g_spin_tuning = new_tuning;
+                g_spin_requested = new_tuning;
                 g_spin_phase  = 0.0f;   // 改波形从 0 相位重新开始
             }
-            if (!g_spin_entered)
+            const auto tuning = g_spin_requested.effective(snapshot.protection_gear);
+            if (!g_spin_entered || tuning.wave != g_previous_wave)
             {
+                g_previous_wave = tuning.wave;
                 g_spin_phase   = 0.0f;  // 每次进入 SPIN 都从头开始
                 g_spin_entered = true;
             }
 
             // 自转角速度波形
-            float omega = g_spin_tuning.rate_rad_s;
-            bool  has_ripple = (g_spin_tuning.wave != chassis_cmd::SpinWave::constant);
+            float omega = tuning.rate_rad_s;
+            const bool has_ripple = tuning.wave != chassis_cmd::SpinWave::constant;
             float phase_sin = 0.0f;
             if (has_ripple)
             {
                 constexpr float kTwoPi = 6.283185307179586f;
-                if (g_spin_tuning.wave == chassis_cmd::SpinWave::fusion)
+                if (tuning.wave == chassis_cmd::SpinWave::fusion)
                 {
                     // Common phase at 0.1 rad/s keeps all three harmonics continuous at wrap.
                     const float p = g_spin_phase;
                     phase_sin = (8.0f * std::sin(7.0f * p) +
                                  5.0f * std::sin(13.0f * p) +
                                  2.0f * std::sin(21.0f * p)) / 15.0f;
-                    g_spin_phase += 0.1f * g_spin_tuning.fusion_scale *
+                    g_spin_phase += 0.1f * tuning.fusion_scale *
                                     (dt_s > 0.020f ? 0.020f : dt_s);
                 }
                 else
                 {
                     phase_sin = std::sin(g_spin_phase);
-                    g_spin_phase += kTwoPi * g_spin_tuning.freq_hz * dt_s;
+                    g_spin_phase += kTwoPi * tuning.freq_hz * dt_s;
                 }
                 if (g_spin_phase >= kTwoPi) g_spin_phase -= kTwoPi;
-                if (g_spin_tuning.wave == chassis_cmd::SpinWave::sine)
+                if (tuning.wave == chassis_cmd::SpinWave::sine)
                 {
-                    omega = g_spin_tuning.amp_rad_s * phase_sin;   // 摆动，会过零
+                    omega = tuning.amp_rad_s * phase_sin;   // 摆动，会过零
                 }
                 else
                 {
                     // bias：在 [rate, rate+amp] 起伏，下限即 rate
-                    omega = g_spin_tuning.rate_rad_s +
-                            0.5f * g_spin_tuning.amp_rad_s * (1.0f + phase_sin);
+                    omega = tuning.rate_rad_s +
+                            0.5f * tuning.amp_rad_s * (1.0f + phase_sin);
                 }
             }
 
@@ -608,14 +611,14 @@ bool step(State& s,
                 spin_cap = 0.0f;
 
             // 让路顺序：先收窄起伏 → 再降速 → 不低于 kSpinMinRadS
-            if (g_spin_tuning.wave == chassis_cmd::SpinWave::bias ||
-                g_spin_tuning.wave == chassis_cmd::SpinWave::fusion)
+            if (tuning.wave == chassis_cmd::SpinWave::bias ||
+                tuning.wave == chassis_cmd::SpinWave::fusion)
             {
-                float amp_eff = g_spin_tuning.amp_rad_s;
-                const float room = spin_cap - g_spin_tuning.rate_rad_s;
+                float amp_eff = tuning.amp_rad_s;
+                const float room = spin_cap - tuning.rate_rad_s;
                 if (room <= 0.0f)            amp_eff = 0.0f;      // 一点余量都没有：起伏全撤
                 else if (amp_eff > room)     amp_eff = room;      // 余量不够：按余量收窄
-                omega = g_spin_tuning.rate_rad_s +
+                omega = tuning.rate_rad_s +
                         0.5f * amp_eff * (1.0f + phase_sin);
             }
             if (omega > spin_cap)
@@ -626,10 +629,10 @@ bool step(State& s,
                 omega = spin_cap;
 
             const float spin_floor =
-                (g_spin_tuning.rate_rad_s < chassis_def::kSpinMinRadS)
-                    ? g_spin_tuning.rate_rad_s
+                (tuning.rate_rad_s < chassis_def::kSpinMinRadS)
+                    ? tuning.rate_rad_s
                     : chassis_def::kSpinMinRadS;
-            if (g_spin_tuning.wave != chassis_cmd::SpinWave::sine && omega < spin_floor)
+            if (tuning.wave != chassis_cmd::SpinWave::sine && omega < spin_floor)
                 omega = spin_floor;  // 生存底线：宁可让平移被等比缩放
 
             // 只限加速，避免松手瞬间突跳

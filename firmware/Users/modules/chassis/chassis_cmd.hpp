@@ -173,7 +173,7 @@ namespace chassis_cmd
     [[nodiscard]] bool yawFollow();
 
     // ------------------------------------------------- 小陀螺波形
-    // 0 恒速 / 1 纯正弦（ω 过零）/ 2 偏置正弦（不过零）
+    // Fusion falls back to the non-reversing bias wave without capacitor assist.
     enum class SpinWave : std::uint8_t
     {
         constant = 0,
@@ -188,7 +188,19 @@ namespace chassis_cmd
         float rate_rad_s{chassis_def::kSpinRateRadS};   // 恒速值 / bias 的直流分量
         float amp_rad_s{chassis_def::kSpinSineAmpRadS};
         float freq_hz{chassis_def::kSpinSineFreqHz};
-        float fusion_scale{1.0f};
+        float fusion_scale{chassis_def::kSpinFusionScale};
+        float fusion_amp_rad_s{chassis_def::kSpinFusionAmpRadS};
+
+        [[nodiscard]] constexpr SpinTuning effective(bool protection_gear) const
+        {
+            auto result = *this;
+            if (wave == SpinWave::fusion)
+            {
+                if (protection_gear) result.wave = SpinWave::bias;
+                else result.amp_rad_s = fusion_amp_rad_s;
+            }
+            return result;
+        }
     };
 
     void setSpin(const SpinTuning& tuning);
