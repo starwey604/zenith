@@ -109,9 +109,10 @@ extern "C" void StartChassisTask(void*)
         p.fast_gear = supercap::fastGear();
         state::write(p);
     };
-    const auto publishStoppedPower = [&] {
+    const auto publishStoppedPower = [&](bool protect = false) {
         auto p = chassis_safety::stoppedPower(HAL_GetTick(), supercap::powerLimit(),
                                               state::get<SuperCapState>().energy_pct);
+        p.protection_gear = protect;
         publishPower(p);
     };
 
@@ -199,7 +200,11 @@ extern "C" void StartChassisTask(void*)
         const bool drive_ready = drove_remote && remote_state.gate.stage == chassis_remote::DriveGate::Stage::ready &&
                                  !chassis_cmd::benchOverride() && !stopped;
         supercap::poll(now_ms, drive_ready);
-        if (!drove_remote) sprint = {.last_ms = now_ms};
+        if (!drove_remote)
+        {
+            sprint = {.last_ms = now_ms};
+            remote_state.protected_drive = {};
+        }
         drove_remote = false;
         static float p_target_slew_w = 60.0f;
         // Clear any old fast budget even when disarmed or waiting for a fresh remote.
@@ -368,6 +373,8 @@ extern "C" void StartChassisTask(void*)
         {
             static zenith::tactical::State s_prev = zenith::tactical::State::Normal;
             const auto cap_st = state::get<SuperCapState>();
+            snapshot.protection_gear = supercap::safety::noAssist(
+                cap_st.online, cap_st.available && cap_st.tx_enable, cap_st.energy_pct);
             const auto ref_st = state::get<RefereeState>();
             zenith::tactical::Input tin{};
             tin.fault_safe = snapshot.fault_active;
@@ -409,7 +416,7 @@ extern "C" void StartChassisTask(void*)
             island::poll(dt_s);
             if (supercap::driveStopped() || remote_state.sub_mode == 3 ||
                 (!remote_state.was_bench && remote_state.gate.stage != chassis_remote::DriveGate::Stage::ready))
-                publishStoppedPower();
+                publishStoppedPower(snapshot.protection_gear);
             else
             {
                 PowerLimitState pls{};
@@ -420,6 +427,7 @@ extern "C" void StartChassisTask(void*)
                 pls.energy_pct = static_cast<float>(state::get<SuperCapState>().energy_pct);
                 pls.scale_factor = 1.0f;
                 pls.timestamp_ms = static_cast<std::uint32_t>(HAL_GetTick());
+                pls.protection_gear = snapshot.protection_gear;
                 publishPower(pls);
             }
             frame_sync();
@@ -452,7 +460,8 @@ extern "C" void StartChassisTask(void*)
         const float slew_dt = (std::isfinite(dt_s) && dt_s > 0.0f) ? dt_s : 0.0f;
         const float max_step = kTargetSlewWPerS * slew_dt;
         static bool previous_test = false;
-        const bool test_unlimited = drive_all && supercap::forceFastGear() && supercap::fastGear() &&
+        const bool test_unlimited = drive_all && !decision.protected_limit &&
+                                    supercap::forceFastGear() && supercap::fastGear() &&
                                     supercap::enabled() && !supercap::driveStopped();
         // Never reuse the test preset's high budget after leaving the test.
         if (previous_test && !test_unlimited)
@@ -463,9 +472,19 @@ extern "C" void StartChassisTask(void*)
         // SC5 慢速外环：用超电实测功率校正模型稳态漂移（默认 OFF）。
         // motor_power_w 只有在超电在线且上报有效时才可信。
         const auto sc_now = state::get<SuperCapState>();
-        const bool measured_ok = requested_p_target > 0.0f && sc_now.online && (sc_now.motor_power_w > 0U);
-        power_outer::update(static_cast<float>(sc_now.motor_power_w),
-                            p_target_slew_w, measured_ok,
+        const auto ref_now = state::get<RefereeState>();
+        // 实测功率来源：优先超电 motor_power_w；超电掉线时退回裁判实时
+        // chassis_power_w（0x0202，含底盘电子基底）。SC5 外环只减不增，
+        // 用裁判实测闭环后，"超电出问题"时目标仍会被压回实测以下。
+        const bool cap_meas_ok = requested_p_target > 0.0f && sc_now.online &&
+                                 sc_now.motor_power_w > 0U;
+        const bool ref_meas_ok = requested_p_target > 0.0f && ref_now.online &&
+                                 ref_now.power_heat_frames != 0U &&
+                                 ref_now.power_heat_age_ms < 1000U;
+        const float measured_w = cap_meas_ok
+            ? static_cast<float>(sc_now.motor_power_w)
+            : ref_now.chassis_power_w;
+        power_outer::update(measured_w, p_target_slew_w, cap_meas_ok || ref_meas_ok,
                             state::get<ChassisState>().fault_active, slew_dt);
         const float p_target_now = requested_p_target <= 0.0f ? 0.0f :
             std::max(0.0f, power_outer::applyW(std::max(0.0f, p_target_slew_w)));
@@ -491,6 +510,9 @@ extern "C" void StartChassisTask(void*)
             std::array<float, 4> cmd_a{};
             std::array<float, 4> rotor_rpm{};
             bool braking = false;
+            const bool protect_drive = chassis_safety::ProtectedDrive::active(
+                snapshot.protection_gear, snapshot.spin_mode, drove_remote);
+            auto& protection = remote_state.protected_drive;
             for (std::size_t i = 0; i < std::size(wheels); ++i)
             {
                 auto& wheel = wheels[i];
@@ -501,6 +523,7 @@ extern "C" void StartChassisTask(void*)
                 const float measured = wheel.feedback().speed_rad_s;
                 if (chassis_def::kResetIntegralOnZeroTarget && cmd == 0.0f)
                 {
+                    protection.clipped[i] = false;
                     // 目标为 0 但车还在动：让速度环出反向电流制动，不能直接断电，
                     // 否则松杆后靠地面摩擦慢慢停，会滑出去一段距离。
                     if (std::fabs(measured) > chassis_def::kStopSpeedRadS)
@@ -520,9 +543,12 @@ extern "C" void StartChassisTask(void*)
                 wheel.setSpeedRadPerSec(cmd);
                 if (!last_was_limited)
                     wheel.applyVelocityCap(-1.0f);   // 解除上周期收紧的钳位
-                cmd_a[i] = wheel.computeCurrentA(dt_s, last_was_limited);
-                if (std::fabs(measured) > chassis_def::kStopSpeedRadS && cmd_a[i] * measured < 0.f)
-                    braking = true;
+                const bool freeze = protect_drive && protection.clipped[i] && cmd * measured >= 0.f;
+                cmd_a[i] = wheel.computeCurrentA(dt_s, last_was_limited || freeze);
+                const bool wheel_braking = chassis_safety::ProtectedDrive::braking(measured, cmd_a[i]);
+                if (wheel_braking) braking = true;
+                if (protect_drive)
+                    cmd_a[i] = protection.limit(i, cmd_a[i], wheel_braking);
             }
 
             // 2. 把安培换算成 C620 raw，送进功率限制器。
@@ -532,7 +558,7 @@ extern "C" void StartChassisTask(void*)
                 cmd_raw[i] = cmd_a[i] * kInv;
 
             const float p_target = sprint.apply(now_ms, remote_state.translation_demand, p_target_now,
-                                                sc_now, drove_remote && !test_unlimited,
+                                                decision.sprint_derate, drove_remote && !test_unlimited,
                                                 snapshot.spin_mode, braking);
             using zenith::power::PowerMode;
             const auto mode = test_unlimited ? PowerMode::TestMonitorOnly : PowerMode::Enforce;
@@ -597,6 +623,7 @@ extern "C" void StartChassisTask(void*)
         }
 
         // 功率观测量每周期发布（未驱动时 was_limited=false、电流全 0）。
+        pls.protection_gear = snapshot.protection_gear;
         publishPower(pls);
 
         if (request.mode != chassis_cmd::Mode::off &&

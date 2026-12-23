@@ -179,6 +179,7 @@ static_assert([] {
 
 void disarm(State& s, algo::YawCompensator& yaw)
 {
+    s.protected_drive = {};
     s.sub_mode = 0;
     s.climb = {};
     s.interlock = {};
@@ -208,7 +209,7 @@ bool step(State& s,
           bool& drive_all)
 {
     drive_all = false;
-    s.translation_demand = 0.0f;
+    s.translation_demand = {};
 
     auto remote = state::get<RemoteState>();
     // Check the HAL clock directly even if the receiver task has stalled.
@@ -441,7 +442,7 @@ bool step(State& s,
     // ---- KEYBOARD 模式 ------------------------------------------------------
     const bool keyboard = use_remote && s.sub_mode == 2;
     const bool fast_gear = supercap::fastGear();
-    const auto limits = chassis_def::driveLimits(fast_gear);
+    const auto limits = chassis_def::driveLimits(fast_gear, snapshot.protection_gear);
     algo::ChassisTwist key_twist{};
     if (!keyboard && s.keyboard.entered)
     {
@@ -476,6 +477,9 @@ bool step(State& s,
     snapshot.fast_gear = fast_gear;
     snapshot.keyboard_mode = keyboard;
     snapshot.spin_mode = use_remote && (s.sub_mode == 1 || s.keyboard.spin);
+    const bool protect_drive = chassis_safety::ProtectedDrive::active(
+        snapshot.protection_gear, snapshot.spin_mode, use_remote);
+    if (!protect_drive) s.protected_drive = {};
     if (!snapshot.spin_mode)
     {
         g_spin_entered = false;
@@ -501,13 +505,28 @@ bool step(State& s,
             .vw_rad_s = -remote.lx * limits.yaw,
         };
         // Sample driver input before yaw, spin and position compensation.
-        s.translation_demand = std::max(std::fabs(twist.vx_m_s), std::fabs(twist.vy_m_s)) / limits.linear;
+        s.translation_demand = {twist.vx_m_s / limits.linear, twist.vy_m_s / limits.linear};
+        if (snapshot.protection_gear)
+            chassis_def::clampProtectedTranslation(twist.vx_m_s, twist.vy_m_s);
 
         // 是否在给指令，必须在 applyYaw 之前判断：用补偿后的 twist 会让航向补偿
         // 一输出 vw≠0 就把位置保持打断、参考点丢失。
         const bool sticks_centred = (twist.vx_m_s == 0.0f) &&
                                     (twist.vy_m_s == 0.0f) &&
                                     (twist.vw_rad_s == 0.0f);
+        if (protect_drive)
+        {
+            // A cap dropout at speed must not command a stop and restart.
+            if (!s.protected_drive.initialized)
+            {
+                std::array<float, 4> cs{};
+                for (std::size_t i = 0; i < std::size(wheels); ++i)
+                    cs[kCornerOfWheel[i]] = snapshot.speed_rad_s[i];
+                const auto motion = solver.forward(cs);
+                s.protected_drive.seed(motion.vx_m_s, motion.vy_m_s);
+            }
+            s.protected_drive.ramp(twist.vx_m_s, twist.vy_m_s, dt_s);
+        }
 
         if (s.sub_mode == 1 || s.keyboard.spin) // SPIN（小陀螺）
         {

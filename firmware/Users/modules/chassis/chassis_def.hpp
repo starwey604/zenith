@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cmath>
 
 
 // All chassis parameters that are worth touching by hand live here.
@@ -82,10 +83,24 @@ namespace chassis_def
 constexpr std::uint8_t kTeamChassisLimitW = 50;
 
     struct DriveLimits { float linear, yaw; };
-    constexpr DriveLimits driveLimits(bool fast)
+    constexpr float kProtectLinearMps = 1.2f;
+    constexpr float kProtectAccelMps2 = 3.0f;
+    constexpr float kProtectDriveCurrentA = 6.0f;
+    constexpr DriveLimits driveLimits(bool fast, bool protect = false)
     {
+        if (protect) return {kProtectLinearMps, kRemoteMaxYawRadS};
         return fast ? DriveLimits{kFastMaxLinearMps, kFastMaxYawRadS}
                     : DriveLimits{kRemoteMaxLinearMps, kRemoteMaxYawRadS};
+    }
+
+    // Keep diagonal translation inside the same speed limit as single-axis input.
+    inline void clampProtectedTranslation(float& vx, float& vy)
+    {
+        const float speed_sq = vx * vx + vy * vy;
+        if (speed_sq <= kProtectLinearMps * kProtectLinearMps) return;
+        const float scale = kProtectLinearMps / std::sqrt(speed_sq);
+        vx *= scale;
+        vy *= scale;
     }
 
     // ---------------------------------------------------------------- 小陀螺（C5）

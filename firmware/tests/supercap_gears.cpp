@@ -208,6 +208,8 @@ static void checkDriveSafety()
     CHECK(!std::strcmp(gearText(gearDisplay(false,false,true)),"BOOST"));
     CHECK(!std::strcmp(gearText(gearDisplay(false,true,true)),"TEST"));
     CHECK(!std::strcmp(gearText(gearDisplay(true,true,true)),"SAFE"));
+    CHECK(!std::strcmp(gearText(gearDisplay(false,false,false,true)),"PROT"));
+    CHECK(gearDisplay(true,false,false,true)==GearDisplay::Safe);
     auto p=stoppedPower(1234,45,82);
     CHECK(p.stopped && p.timestamp_ms==1234 && p.p_ref_w==45 && p.energy_pct==82);
     CHECK(!p.test_unlimited && !p.was_limited && !p.p_target_w && !p.p_eff_w);
@@ -218,15 +220,16 @@ static void checkDriveSafety()
 static void checkSprint()
 {
     using chassis_safety::SprintPeak;
-    SuperCapState cap{};
+    safety::Input cap{};
     cap.low_buffer = true;
+    const auto derate = [&] { return safety::evaluate(cap,0).sprint_derate; };
     zenith::power::ChassisPowerLimiter limiter;
     const auto start = UINT32_MAX - 81U;
     SprintPeak s{};
-    s.apply(start-2,0,35,cap,true,false,false);
+    s.apply(start-2,{0,0},35,derate(),true,false,false);
     for (unsigned ms=0;ms<=1000;ms+=2)
     {
-        const float w = s.apply(start+ms,1,35,cap,true,false,false);
+        const float w = s.apply(start+ms,{1,0},35,derate(),true,false,false);
         const float expected = ms<=100 ? 30.f : ms>=300 ? 35.f : 30.f+(ms-100)*0.025f;
         CHECK(std::abs(w-expected)<0.001f);
         const float rpm = std::min(3000.f,10.f*ms);
@@ -238,34 +241,138 @@ static void checkSprint()
     }
     s = {};
     for (unsigned i=0;i<=50;++i)
-        CHECK(s.apply(i*10,i*0.02f,35,cap,true,false,false)==35);
-    CHECK(s.apply(502,0,35,cap,true,false,false)==35);
-    CHECK(s.apply(504,1,35,cap,true,false,false)==30);
-    CHECK(s.apply(506,1,35,cap,true,false,true)==35);
-    CHECK(s.apply(508,0,35,cap,true,false,true)==35);
-    CHECK(s.apply(510,1,28,cap,true,false,false)==28);
-    CHECK(s.apply(512,1,35,cap,true,true,false)==35);
-    CHECK(s.apply(514,1,35,cap,true,false,false)==35);
-    CHECK(s.apply(516,0,35,cap,true,false,false)==35);
-    CHECK(s.apply(518,1,35,cap,true,true,false)==35);
-    CHECK(s.apply(520,1,35,cap,false,false,false)==35);
-    CHECK(s.apply(522,1,35,cap,true,false,false)==30);
-    cap.online = true;
-    CHECK(s.apply(524,1,40,cap,true,false,false)==40);
-    cap.online = false;
-    CHECK(s.apply(526,1,35,cap,true,false,false)==35);
-    CHECK(s.apply(528,0,35,cap,true,false,false)==35);
-    CHECK(s.apply(530,1,32,cap,true,false,false)==30);
-    CHECK(s.apply(730,1,32,cap,true,false,false)==32);
+        CHECK(s.apply(i*10,{i*0.02f,0},35,derate(),true,false,false)==35);
+    CHECK(s.apply(502,{0,0},35,derate(),true,false,false)==35);
+    CHECK(s.apply(504,{1,0},35,derate(),true,false,false)==30);
+    CHECK(s.apply(506,{1,0},35,derate(),true,false,true)==35);
+    CHECK(s.apply(508,{0,0},35,derate(),true,false,true)==35);
+    CHECK(s.apply(510,{1,0},28,derate(),true,false,false)==28);
+    CHECK(s.apply(512,{1,0},35,derate(),true,true,false)==35);
+    CHECK(s.apply(514,{1,0},35,derate(),true,false,false)==35);
+    CHECK(s.apply(516,{0,0},35,derate(),true,false,false)==35);
+    CHECK(s.apply(518,{1,0},35,derate(),true,true,false)==35);
+    CHECK(s.apply(520,{1,0},35,derate(),false,false,false)==35);
+    CHECK(s.apply(522,{1,0},35,derate(),true,false,false)==30);
+    cap.cap_online = cap.cap_available = true;
+    cap.energy_pct = 80;
+    CHECK(derate());
     cap.low_buffer = false;
-    CHECK(s.apply(732,1,43,cap,true,false,false)==43);
-    CHECK(s.apply(734,0,43,cap,true,false,false)==43);
-    CHECK(s.apply(736,1,43,cap,true,false,false)==43);
+    CHECK(!derate());
+    CHECK(s.apply(524,{1,0},40,derate(),true,false,false)==40);
+    cap.cap_online = false;
+    CHECK(s.apply(526,{1,0},35,derate(),true,false,false)==35);
+    CHECK(s.apply(528,{0,0},35,derate(),true,false,false)==35);
+    CHECK(s.apply(530,{1,0},32,derate(),true,false,false)==30);
+    CHECK(s.apply(730,{1,0},32,derate(),true,false,false)==32);
+    cap.cap_online = true;
+    CHECK(s.apply(732,{1,0},43,derate(),true,false,false)==43);
+    CHECK(s.apply(734,{0,0},43,derate(),true,false,false)==43);
+    CHECK(s.apply(736,{1,0},43,derate(),true,false,false)==43);
+}
+
+static void checkReverse()
+{
+    using chassis_safety::Translation;
+    using chassis_safety::SprintPeak;
+    const Translation forward{1,0}, back{-1,0}, left{0,1}, right{0,-1};
+    for (const auto first : {forward,left,Translation{1,1}})
+    {
+        const Translation opposite{-first.x,-first.y};
+        SprintPeak s{};
+        const unsigned origin=UINT32_MAX-50U;
+        auto drive = [&](unsigned t, Translation v, bool brake=false, float w=35.f){
+            return s.apply(origin+t,v,w,true,true,false,brake);
+        };
+        drive(0,{});
+        CHECK(drive(2,first)==30);
+        CHECK(drive(12,{},true)==35);
+        for (unsigned t=22;t<422;t+=2) CHECK(drive(t,opposite,true)==35);
+        for (unsigned t=0;t<=400;t+=2)
+        {
+            const float expected=t<=100 ? 28.f : t>=300 ? 35.f : 28.f+0.035f*(t-100);
+            CHECK(std::abs(drive(422+t,opposite)-expected)<0.001f);
+        }
+        CHECK(drive(824,first)==28);
+        CHECK(drive(826,first,true)==35);
+        CHECK(drive(828,first,false,24)==24);
+        CHECK(drive(1028,first)>31);
+        CHECK(drive(1030,opposite)==28);
+        CHECK(drive(1032,{})==35);
+        CHECK(drive(1152,first)==28);
+        CHECK(drive(1402,opposite)==28);
+        CHECK(drive(1404,{})==35);
+        CHECK(drive(1652,{})==35);
+        CHECK(drive(1654,first)==30);
+    }
+    SprintPeak s{};
+    s.apply(0,forward,35,true,true,false,false);
+    CHECK(s.apply(2,left,35,true,true,false,false)==30);
+    CHECK(s.apply(4,right,35,true,true,false,true)==35);
+    CHECK(s.apply(6,right,40,false,true,false,false)==40);
+    CHECK(s.apply(8,right,35,true,true,false,false)==35);
+    CHECK(s.apply(10,left,35,true,true,true,false)==35);
+    CHECK(s.apply(12,right,35,true,true,false,false)==35);
+    CHECK(s.apply(14,left,0,true,false,false,false)==0);
+    CHECK(s.apply(16,right,35,true,true,false,false)==30);
+    CHECK(s.apply(18,back,35,true,true,false,false)==30);
+}
+
+static void checkNoAssist()
+{
+    auto protectedGear = [] {
+        const auto cap = state::get<SuperCapState>();
+        return safety::noAssist(cap.online, cap.available && cap.tx_enable, cap.energy_pct);
+    };
+    setRefereeOnline(true);
+    for (const auto mode : {0,1,2,3})
+    {
+        const bool enabled_now = mode!=1;
+        const int pct = mode==0 ? -1 : mode==3 ? 101 : 80;
+        const char* reason = mode==0 ? "CAP OFF" : mode==1 ? "CAP DIS" : "CAP NA";
+        setCommand(enabled_now,50);
+        auto sample = [&](int buffer){ cycle(pct,buffer,mode!=2); };
+        for (int i=0;i<100;++i) sample(60);
+        CHECK(protectedGear() && !requestGear(true));
+        checkLimit(40,reason);
+        CHECK(powerDecision().sprint_derate && Bus::tx[0]==enabled_now && Bus::tx[2]==50);
+        sample(29);
+        CHECK(protectedGear());
+        checkLimit(35,reason);
+        chassis_safety::SprintPeak sprint{};
+        sprint.apply(test_ms,{0,0},35,true,true,false,false);
+        for (unsigned ms=0;ms<=302;ms+=2)
+        {
+            sample(40);
+            const auto d=powerDecision();
+            CHECK(d.sprint_derate && d.target_w==35);
+            const float w=sprint.apply(test_ms,{1,0},d.target_w,d.sprint_derate,true,false,ms==50);
+            const float expected=ms==50 || ms>=300 ? 35.f : ms<=100 ? 30.f : 30.f+0.025f*(ms-100);
+            CHECK(std::abs(w-expected)<0.001f);
+        }
+        sample(0);
+        const auto reverse = powerDecision();
+        CHECK(sprint.apply(test_ms,{-1,0},reverse.target_w,reverse.sprint_derate,true,false,false)==28);
+        sample(41);
+        checkLimit(40,reason);
+        CHECK(powerDecision().sprint_derate);
+        sample(0);
+        setCommand(true,50);
+        cycle(80,0);
+        checkLimit(40,"LOW BUF");
+        CHECK(!protectedGear() && !requestGear(true));
+        CHECK(powerDecision().sprint_derate);
+        cycle(4,60);
+        CHECK(!protectedGear() && !requestGear(true));
+        cycle();
+        CHECK(!protectedGear() && powerDecision().target_w==100 && !fastGear());
+        CHECK(!powerDecision().sprint_derate);
+    }
 }
 
 int main()
 {
     checkSprint();
+    checkReverse();
     CHECK(init() && !requestGear(true));
     setRefereeOnline(true);
     cycle();
@@ -286,11 +393,11 @@ int main()
     cycle(5,15); checkLimit(40,"LOW BUF");
     cycle(20,41); checkLimit(50,"LOW CAP");
     cycle(); shiftUp();
-    cycle(90,60,false); checkLimit(50,"CAP NA");
+    cycle(90,60,false); checkLimit(40,"CAP NA");
     cycle(); shiftUp();
     for(int i=0;i<99;++i) cycle(-1);
     CHECK(fastGear());
-    cycle(-1); checkLimit(43,"CAP OFF");
+    cycle(-1); checkLimit(40,"CAP OFF");
     // Simulate sustained four-wheel rotation for 5 s without cap feedback.
     zenith::power::ChassisPowerLimiter spin_limiter;
     const auto checkSpin = [&](float buffer_j, float expected_w) {
@@ -304,13 +411,13 @@ int main()
             CHECK(spin.was_limited && spin.predictedlimitedpower_w<=expected_w+0.01f);
         }
     };
-    checkSpin(60,43);
-    cycle(-1,30); checkLimit(43,"CAP OFF");
+    checkSpin(60,40);
+    cycle(-1,30); checkLimit(40,"CAP OFF");
     cycle(-1,29); checkLimit(35,"CAP OFF");
     checkSpin(0,35);
     cycle(-1,-1); checkLimit(35,"CAP OFF");
     cycle(-1,40); checkLimit(35,"CAP OFF");
-    cycle(-1,41); checkLimit(43,"CAP OFF");
+    cycle(-1,41); checkLimit(40,"CAP OFF");
     setPowerLimit(45);
     cycle(-1,0); checkLimit(35,"CAP OFF");
     setPowerLimit(50);
@@ -326,14 +433,14 @@ int main()
     setAuto(true);
     // Allow one complete 100 Hz transmit interval after restoring DATA[2].
     for (int i=0;i<5;++i) cycle(-1);
-    checkLimit(43,"CAP OFF");
+    checkLimit(40,"CAP OFF");
     CHECK(Bus::tx[2]==50 && Bus::count==(test_ms-1)/10);
     cycle(-1,0); checkLimit(35,"CAP OFF");
     cycle(80,0); checkLimit(40,"LOW BUF");
     cycle(); CHECK(!fastGear() && powerDecision().target_w==100);
     cycle(); shiftUp();
     setCommand(false,50);
-    cycle(); checkLimit(50,"CAP DIS");
+    cycle(); checkLimit(40,"CAP DIS");
     CHECK(!enabled());
     setCommand(true,50);
     cycle(); shiftUp();
@@ -348,4 +455,5 @@ int main()
     cycle(5); checkLimit(35,"LOW CAP");
     cycle(80); CHECK(!fastGear() && autoEnabled());
     CHECK(safety::slew(35,powerDecision(),0.5f)==35.5f);
+    checkNoAssist();
 }

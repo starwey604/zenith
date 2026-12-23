@@ -96,7 +96,7 @@ namespace ui_dashboard
             const auto imu = state::get<ImuState>();
             const auto ch = state::get<ChassisState>();
             const bool climbing = ch.island_active;
-            const auto gear = gearDisplay(ch.fault_active, ch.test_unlimited, ch.fast_gear);
+            const auto gear = gearDisplay(ch.fault_active, ch.test_unlimited, ch.fast_gear, ch.protection_gear);
             const auto& old = current.cap;
             pending[Cap] |= old.tx_enable != cap.tx_enable || old.online != cap.online || old.available != cap.available ||
                             old.energy_pct != cap.energy_pct || old.vbat_v != cap.vbat_v;
