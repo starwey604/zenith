@@ -25,8 +25,8 @@ namespace chassis_safety
             initialized = true;
         }
 
-        // Release immediately on each axis. Only new driving demand consumes
-        // the shared acceleration allowance, including after a sign change.
+        // 各轴可立即撤销驱动。只有新增的驱动需求才会消耗
+        // 共用的加速度额度，方向反转后也遵循同一规则。
         void ramp(float& vx, float& vy, float dt)
         {
             const float bx = std::clamp(x, std::min(vx, 0.f), std::max(vx, 0.f));
@@ -50,7 +50,7 @@ namespace chassis_safety
             return std::fabs(measured) > chassis_def::kStopSpeedRadS && amps * measured < 0.f;
         }
 
-        // A mirrored wheel can drive with negative current. Leave braking alone.
+        // 镜像安装的车轮可用负电流驱动。制动电流保持原有处理方式。
         float limit(unsigned wheel, float amps, bool braking)
         {
             constexpr float cap = chassis_def::kProtectDriveCurrentA;

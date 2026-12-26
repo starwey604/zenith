@@ -27,4 +27,4 @@ bool is24v1Enabled() { return (PWR_24V_1_EN_GPIO_Port->ODR & PWR_24V_1_EN_Pin) !
 bool is24v2Enabled() { return (PWR_24V_2_EN_GPIO_Port->ODR & PWR_24V_2_EN_Pin) != 0; }
 bool is5vEnabled() { return (PWR_5V_EN_GPIO_Port->ODR & PWR_5V_EN_Pin) != 0; }
 
-} // namespace power
+} // 命名空间 power

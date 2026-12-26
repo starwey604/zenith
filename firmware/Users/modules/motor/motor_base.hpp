@@ -47,7 +47,7 @@ struct CanBusDiag {
 
 class MotorBase {
   public:
-    /// Runs in FDCAN RX ISR context: no logging, no allocation, no blocking calls.
+    /// 在 FDCAN 接收中断中执行，禁止打印日志、分配内存或阻塞调用。
     using RxCallback = void (*)(void* context, const uint8_t* data, uint32_t len);
     MotorBase(FDCAN_HandleTypeDef *can_handle, uint32_t tx_std_id,
               uint32_t rx_std_id);
@@ -67,17 +67,17 @@ class MotorBase {
     [[nodiscard]] uint16_t status() const;
     [[nodiscard]] virtual const char* statusStr() const;
 
-    /// After CubeMX initializes the handle, construct all motors before calling initBus.
-    /// Each RX standard ID must be unique on its bus (up to 32 motors).
-    /// Stop RX and control before destroying motors.
+    /// CubeMX 初始化句柄后，先构造全部电机，再调用 initBus。
+    /// 每条总线上的接收标准帧 ID 必须唯一，最多支持 32 台电机。
+    /// 销毁电机对象前，先停止接收和控制。
     static bool initBus(FDCAN_HandleTypeDef *hfdcan);
     static bool initCanBus(FDCAN_HandleTypeDef *hfdcan);
-    /// Must be called before initBus: the hardware filter range is fixed there.
+    /// 必须在 initBus 之前调用，因为初始化总线时会固定硬件滤波范围。
     static bool registerRxCallback(FDCAN_HandleTypeDef* hfdcan, uint32_t rx_std_id,
                                    RxCallback callback, void* context);
     static bool unregisterRxCallback(FDCAN_HandleTypeDef* hfdcan, uint32_t rx_std_id,
                                      RxCallback callback, void* context);
-    /// Total registered RX ids (motors + callbacks).
+    /// 已注册的接收 ID 总数，包括电机和回调。
     static uint32_t registeredCount(FDCAN_HandleTypeDef *hfdcan);
     static uint32_t registeredMotorCount(FDCAN_HandleTypeDef *hfdcan);
     static uint32_t registeredCallbackCount(FDCAN_HandleTypeDef *hfdcan);
@@ -121,6 +121,6 @@ class MotorBase {
     std::atomic<uint16_t> m_status{0};
 };
 
-} // namespace motor
+} // 命名空间 motor
 
 #endif // INC_4PI_MOTOR_BASE_HPP

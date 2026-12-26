@@ -1,4 +1,5 @@
 #include "supercap.hpp"
+#include "../Users/modules/chassis/chassis_cmd.hpp"
 #include "ChassisPowerLimiter.hpp"
 #include <limits>
 #include "../Users/tasks/chassis/drive_gate.hpp"
@@ -319,6 +320,10 @@ static void checkReverse()
 
 static void checkNoAssist()
 {
+    using chassis_cmd::SpinWave;
+    chassis_cmd::SpinTuning spin{};
+    CHECK(spin.wave==SpinWave::fusion && spin.rate_rad_s==4.5f);
+    CHECK(spin.effective(false).amp_rad_s==1.5f && spin.fusion_scale==2.f);
     auto protectedGear = [] {
         const auto cap = state::get<SuperCapState>();
         return safety::noAssist(cap.online, cap.available && cap.tx_enable, cap.energy_pct);
@@ -333,6 +338,9 @@ static void checkNoAssist()
         auto sample = [&](int buffer){ cycle(pct,buffer,mode!=2); };
         for (int i=0;i<100;++i) sample(60);
         CHECK(protectedGear() && !requestGear(true));
+        const auto fallback=spin.effective(protectedGear());
+        CHECK(fallback.wave==SpinWave::bias && fallback.amp_rad_s==1.f);
+        CHECK(fallback.freq_hz==0.5f && fallback.rate_rad_s==4.5f);
         checkLimit(40,reason);
         CHECK(powerDecision().sprint_derate && Bus::tx[0]==enabled_now && Bus::tx[2]==50);
         sample(29);
@@ -360,12 +368,27 @@ static void checkNoAssist()
         cycle(80,0);
         checkLimit(40,"LOW BUF");
         CHECK(!protectedGear() && !requestGear(true));
+        CHECK(spin.effective(protectedGear()).wave==SpinWave::fusion);
         CHECK(powerDecision().sprint_derate);
         cycle(4,60);
         CHECK(!protectedGear() && !requestGear(true));
+        CHECK(spin.effective(protectedGear()).wave==SpinWave::fusion);
         cycle();
         CHECK(!protectedGear() && powerDecision().target_w==100 && !fastGear());
         CHECK(!powerDecision().sprint_derate);
+    }
+    spin.fusion_amp_rad_s=2.f;
+    spin.fusion_scale=1.25f;
+    for (int frame=0;frame<1500;++frame) {
+        const bool unavailable=frame>=500 && frame<1000;
+        const auto current=spin.effective(unavailable);
+        CHECK(current.wave==(unavailable ? SpinWave::bias : SpinWave::fusion));
+        CHECK(current.amp_rad_s==(unavailable ? 1.f : 2.f));
+        CHECK(current.fusion_scale==1.25f);
+    }
+    for (auto wave : {SpinWave::constant,SpinWave::bias,SpinWave::sine}) {
+        spin.wave=wave;
+        CHECK(spin.effective(true).wave==wave && spin.effective(false).wave==wave);
     }
 }
 

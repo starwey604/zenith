@@ -1,5 +1,5 @@
 #pragma once
-// 底盘故障监控：ESC 掉线 / 过温 / CAN bus-off 检测与恢复。
+// 底盘故障监控，负责电调掉线、过温和 CAN 总线关闭（Bus-Off）的检测与恢复。
 // 调用 step() 一次每循环。返回 true 表示故障路径已处理，
 // 调用方应执行 island::stopAll(); flushBus(); frame_sync(); continue;
 
@@ -18,4 +18,4 @@ bool step(FaultMonitor& monitor,
           ChassisState& snapshot,
           std::uint32_t now_ms);
 
-} // namespace chassis_fault
+} // 命名空间 chassis_fault

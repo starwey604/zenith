@@ -23,7 +23,7 @@ namespace chassis_safety
         float dot(Translation other) const { return x * other.x + y * other.y; }
     };
 
-    // Owned by the chassis task. Follow gentle stick ramps across repeated RX frames.
+    // 该状态由底盘任务独占。即使连续读到同一接收帧，也要跟踪摇杆的缓慢变化。
     struct SprintPeak
     {
         static constexpr float kFollowPerMs = 0.005f;
@@ -56,7 +56,7 @@ namespace chassis_safety
                 reference = driving && demand > 0.f ? demand : 0.f;
                 return budget;
             }
-            // Remember a strong command across a brief neutral stick or key transition.
+            // 摇杆短暂回中或按键切换时，保留此前的大幅度指令。
             if (now - direction_ms > kCrossingMs) previous = {};
             if (!(demand > 0.f))
             {
@@ -67,7 +67,7 @@ namespace chassis_safety
             if (demand >= kDirectionMin)
             {
                 const float dot = previous.dot(input);
-                // Angle >= 120 degrees, without normalization or trigonometry.
+                // 判断夹角是否不小于 120°，无需归一化或计算三角函数。
                 if (dot < 0.f && 4.f * dot * dot >= previous.dot(previous) * input.dot(input))
                 {
                     phase = Phase::Braking;
@@ -116,7 +116,7 @@ namespace chassis_safety
 
     enum class WheelCheck { Ready, Waiting, Fault };
 
-    // Only missing first feedback is quiet. Waiting still inhibits all drive output.
+    // 只有等待首次反馈时才静默，等待期间仍禁止所有驱动输出。
     constexpr WheelCheck checkWheels(std::uint8_t flags, bool lost_seen, bool recovering,
                                      bool in_grace)
     {

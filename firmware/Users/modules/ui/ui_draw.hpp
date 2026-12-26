@@ -77,9 +77,9 @@ namespace ui
         };
 
         /// 把位域打包成 15 字节（3 字节名字 + 12 字节位域），按协议位序自低到高。
-        ///   word0 (bits  0-31): operate(3) type(3) layer(4) color(4) details_a(9) details_b(9)
-        ///   word1 (bits 32-63): width(10) start_x(11) start_y(11)
-        ///   word2 (bits 64-95): details_c(10) details_d(11) details_e(11)
+        ///   第 0 个字（第 0～31 位）：operate(3) type(3) layer(4) color(4) details_a(9) details_b(9)
+        ///   第 1 个字（第 32～63 位）：width(10) start_x(11) start_y(11)
+        ///   第 2 个字（第 64～95 位）：details_c(10) details_d(11) details_e(11)
         inline void packFigure(const Figure& f, std::uint8_t* out)
         {
             out[0] = f.name[0];
@@ -125,7 +125,7 @@ namespace ui
             payload[1] = static_cast<std::uint8_t>((data_cmd_id >> 8) & 0xFFu);
             return payload + 6;
         }
-    } // namespace detail
+    } // 命名空间 detail
 
     // ---- 对外图形接口 ------------------------------------------------------
 
@@ -205,4 +205,4 @@ namespace ui
         return sendFrame(payload, 8);
     }
 
-} // namespace ui
+} // 命名空间 ui

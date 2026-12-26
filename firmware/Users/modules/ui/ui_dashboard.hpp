@@ -9,11 +9,11 @@ namespace ui_dashboard
         std::uint32_t sample_hz, cpu_permille, stack_free_min;
     };
 
-    // Initialize once before starting the low-priority DMA dashboard task.
+    // 启动低优先级的 DMA 仪表盘任务前初始化一次。
     void init();
     bool startTask();
 
-    // Owned by uiThread. Coalesce changes at 500 Hz and transmit at most 20 Hz.
+    // 由 uiThread 独占。以 500 Hz 合并变化，发送频率最高为 20 Hz。
     void tick(std::uint32_t now_ms);
     void selfTest();
     void setEnabled(bool on);

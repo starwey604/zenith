@@ -17,7 +17,7 @@ constexpr float kNoAssistCeilingW = 40.0f;
 constexpr float kNoAssistLowBufferCeilingW = 35.0f;
 
 constexpr float kBufferScale = 0.80f;
-// cap_power accepts 0..500 W; only the TEST bypass may use values above 255 W.
+// cap_power 接受 0～500 W，仅在 TEST 旁路生效时才允许使用超过 255 W 的值。
 constexpr float kMaxTestTargetW = 500.0f;
 
 }
@@ -38,12 +38,12 @@ static constexpr Decision decide(const Input& input, const float requested_boost
         return out;
     }
 
-    // The manual target must never become the fallback referee limit.
+    // 禁止将手动目标值用作裁判功率上限的回退值。
     const float margin = input.referee_online ? 0.f : kOfflineMarginW;
     const float base = std::max(kMinRefereeLimitW, out.referee_limit_w - margin);
     const bool low_buffer = input.low_buffer ||
                             (input.buffer_valid && input.buffer_energy_j < kLowBufferJ);
-    // cap_available includes the local enable switch and the board's availability flag.
+    // cap_available 同时考虑本地使能开关和超电控制板的可用标志。
     const bool no_assist = noAssist(input.cap_online, input.cap_available, input.energy_pct);
     const bool protect = input.energy_hold ||
                          input.low_energy || input.energy_pct < kLowPct ||
@@ -59,7 +59,7 @@ static constexpr Decision decide(const Input& input, const float requested_boost
         // 超电掉线但缓冲未低时不削峰，是反向/堵转超功率的漏点之一。
         out.sprint_derate = true;
         out.target_w = low_buffer ? base * kBufferScale : base;
-        // Cap the local budget after derating. Keep the referee limit and DATA[2] intact.
+        // 降额后限制本地功率预算，保持裁判功率上限和 DATA[2] 不变。
         if (no_assist)
         {
             const float ceiling = low_buffer ? kNoAssistLowBufferCeilingW : kNoAssistCeilingW;
@@ -75,7 +75,7 @@ static constexpr Decision decide(const Input& input, const float requested_boost
     out.discharge_allowed = out.target_w > 0.f;
     return out;
 }
-// Exercise the complete cutoff/recharge sequence at compile time.
+// 在编译期验证完整的低能量切断和回充恢复流程。
 static constexpr bool checkRecovery()
 {
     Input in{};
@@ -172,4 +172,4 @@ Decision evaluate(const Input& input, float requested_boost_w)
     return decide(input, requested_boost_w);
 }
 
-} // namespace supercap::safety
+} // 命名空间 supercap::safety

@@ -366,7 +366,7 @@ namespace
             g_imu.temp_when_cali = 25.0f;
         }
     }
-} // namespace
+} // 匿名命名空间
 
 namespace bmi088
 {
@@ -447,4 +447,4 @@ namespace bmi088
     {
         return g_imu;
     }
-} // namespace bmi088
+} // 命名空间 bmi088

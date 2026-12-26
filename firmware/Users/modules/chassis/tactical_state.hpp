@@ -5,7 +5,7 @@
 // SC6 战术状态机。
 //
 // 优先级（从高到低）：FaultSafe > CapOffline > RefereeOffline > LowEnergy >
-//                     Climb > Boost > Normal
+//                     优先级从高到低为登岛、加速、常规
 //
 // 滞回（避免在阈值附近反复跳变）：
 //   能量：进入 LowEnergy < 15%，退出 > 20%
@@ -38,7 +38,7 @@ namespace zenith::tactical
 
     constexpr std::uint32_t kRefereeOfflineMs = 1200;
 
-    // Use the same hysteresis snapshot as the power policy and dashboard.
+    // 与功率策略和仪表盘使用同一份滞回状态快照。
     inline State evaluate(const Input& in)
     {
         if (in.fault_safe)
@@ -82,4 +82,4 @@ namespace zenith::tactical
         return s == State::FaultSafe || s == State::CapOffline ||
                s == State::LowEnergy;
     }
-} // namespace zenith::tactical
+} // 命名空间 zenith::tactical

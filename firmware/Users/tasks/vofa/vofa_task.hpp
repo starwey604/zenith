@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-// JustFloat 数据流开关。VOFA 与 Shell 共用 USB CDC（COM21），
+// JustFloat 数据流开关。VOFA 与 Shell 共用 UART10（COM21），
 // 同时打开会让两边都是乱码，所以默认关闭。
 #define VOFA_MODE_OFF 0
 #define VOFA_MODE_ON  1

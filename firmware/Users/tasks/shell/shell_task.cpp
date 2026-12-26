@@ -6,6 +6,7 @@
 #include "cmds_chassis.hpp"
 #include "cmds_system.hpp"
 #include "melody.hpp"
+#include "roll.hpp"
 
 #include "cmsis_os2.h"
 #include "logging.h"
@@ -36,7 +37,17 @@ namespace
         log_inf("[music] request sent (alarms take priority)");
     }
 
+    void cmd_roll_stat()
+    {
+        const auto s = roll::status();
+        log_inf("roll CAN3 init=%d online=0x%02X ready=%d running=%d target=%.0f rotor_rpm L=%d R=%d active=0x%02X brake=0x%02X",
+                s.initialized, static_cast<unsigned>(s.online_mask), s.ready, s.running,
+                static_cast<double>(s.target_rpm), s.left_rpm, s.right_rpm, static_cast<unsigned>(s.active_mask),
+                static_cast<unsigned>(s.brake_mask));
+    }
+
     constexpr windshell::Command CMD_TABLE[] = {
+        windshell::make_command<cmd_roll_stat>("roll_stat", "roll_stat (CAN3 friction wheels)"),
         // 系统 / 硬件
         windshell::make_command<cmd_sys_info>   ("info",         "info"),
         windshell::make_command<cmd_imu>         ("imu",          "imu"),
@@ -54,7 +65,7 @@ namespace
         windshell::make_command<cmd_kv_set>      ("kv_set",       "kv_set <key> <value>"),
         windshell::make_command<cmd_kv_get>      ("kv_get",       "kv_get <key>"),
         windshell::make_command<cmd_kv_del>      ("kv_del",       "kv_del <key>"),
-        // LED
+        // LED 指示灯
         windshell::make_command<cmd_led>         ("led",          "led <r 0-255> <g> <b>"),
         windshell::make_command<cmd_led_auto>    ("led_auto",     "led_auto"),
         windshell::make_command<cmd_led_rgb>     ("led_rgb",      "led_rgb <r 0-255> <g> <b>"),
@@ -135,7 +146,7 @@ namespace
             size += span.copy(data + size, span.size());
         }
     };
-} // anonymous namespace
+} // 匿名命名空间
 
 extern "C" void StartShellTask(void*)
 {

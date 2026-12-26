@@ -18,7 +18,7 @@ namespace chassis_remote
 
         GearAction gear(bool keyboard, unsigned keys, bool pause_edge, bool fast, bool locked) const
         {
-            // Entering keyboard always selects normal. Coalesce simultaneous edges.
+            // 进入键鼠模式时始终选择常规档，同时出现的按键上升沿合并处理。
             if (keyboard && !entered) return fast ? GearAction::Normal : GearAction::Keep;
             if (!pause_edge && !(keyboard && (keys & ~previous & shift))) return GearAction::Keep;
             if (locked && !fast) return GearAction::Reject;
@@ -32,7 +32,7 @@ namespace chassis_remote
 
         island::control::Request update(unsigned keys, Phase phase, float speed_max, bool tx, bool spin_safe = true)
         {
-            // Ignore keys held through a mode change until released and pressed again.
+            // 切换模式时已按住的按键，须松开后再按才生效。
             const unsigned edge = entered ? keys & ~previous : 0U;
             previous = keys;
             entered = true;
@@ -58,7 +58,7 @@ namespace chassis_remote
             const bool reverse = edge & z;
             if (phase == Phase::Fault)
             {
-                // Reset consumes a fresh press. Recovery never replays a motion.
+                // 复位会消耗本次新按键事件，恢复后不会重放运动指令。
                 if (edge & (q|e|z))
                 {
                     r.remote_ok = r.authorized = true;

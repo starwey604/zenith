@@ -2,7 +2,7 @@
 
 namespace chassis_remote {
 
-// C/N with no input must precede a neutral S frame after any interruption.
+// 控制中断后，须先在 C 或 N 档保持无输入，再接收一帧输入回中的 S 档数据。
 struct DriveGate
 {
     enum class Stage { wait_safe, wait_neutral, ready };
@@ -24,4 +24,4 @@ struct DriveGate
     }
 };
 
-} // namespace chassis_remote
+} // 命名空间 chassis_remote

@@ -134,7 +134,7 @@ namespace
 
         g_aligned = true;
     }
-} // namespace
+} // 匿名命名空间
 
 extern "C" void StartInsTask(void* argument)
 {

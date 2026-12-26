@@ -1,5 +1,6 @@
 #include "motor_base.hpp"
 #include "can_detail.hpp"
+#include "can3_policy.hpp"
 #include "../logging/logging.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -67,8 +68,8 @@ bool configureFilter(FDCAN_HandleTypeDef* hfdcan, uint16_t first, uint16_t last)
                                         FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE) == HAL_OK;
 }
 
-// Coalesce failures per bus. UART logging can wait for DMA or allocate its
-// mutex, so neither the control loop nor the RTOS timer service should do it.
+// 按总线汇总故障。串口日志可能需要等待 DMA 或分配互斥锁，
+// 因此控制环和 RTOS 定时器服务都不应直接记录这类日志。
 void reportFailures(void*) {
     for (;;) {
         for (unsigned i = 0; i < detail::bus_count; ++i) {
@@ -89,7 +90,7 @@ void startFailureReporter() {
                           tskIDLE_PRIORITY + 1, stack, &task);
 }
 
-} // namespace
+} // 匿名命名空间
 
 MotorBase::MotorBase(FDCAN_HandleTypeDef* handle, uint32_t tx_id, uint32_t rx_id)
     : m_can_handle(nullptr), m_tx_std_id(tx_id), m_rx_std_id(rx_id) {
@@ -326,7 +327,7 @@ ITCM_FUNC void MotorBase::dispatchFromIsr(FDCAN_HandleTypeDef* hfdcan, uint32_t 
     if (events & FDCAN_IT_RX_FIFO0_MESSAGE_LOST) ++d.rx_fifo0_lost_evt;
 
     FDCAN_RxHeaderTypeDef rx{};
-    // HAL copies the full wire DLC, even when a Classic sender uses a DLC above 8.
+    // 即使经典 CAN 发送方使用大于 8 的 DLC，HAL 也会按完整的 DLC 长度复制数据。
     uint8_t data[64];
     while (auto fill = HAL_FDCAN_GetRxFifoFillLevel(hfdcan, FDCAN_RX_FIFO0)) {
         d.rx_fifo0_fill_max = std::max(d.rx_fifo0_fill_max, fill);
@@ -372,14 +373,16 @@ ITCM_FUNC bool MotorBase::sendClassicFrame(FDCAN_HandleTypeDef* handle, uint32_t
         tx.Identifier = std_id;
         tx.IdType = FDCAN_STANDARD_ID;
         tx.TxFrameType = FDCAN_DATA_FRAME;
-        tx.DataLength = len; // H7 HAL uses unshifted DLC values.
+        tx.DataLength = len; // H7 的 HAL 使用未移位的 DLC 值。
         tx.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
         tx.BitRateSwitch = FDCAN_BRS_OFF;
         tx.FDFormat = FDCAN_CLASSIC_CAN;
         tx.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
-        // HAL loads whole words, including the tail of short payloads.
+        // HAL 按整字读取数据，短报文末尾不足一个字时也会读取整个字。
         uint8_t padded[8]{};
         std::memcpy(padded, data, len);
+        if (handle->Instance == FDCAN3 && !can3::permits(std_id, padded, len))
+            return false;
         detail::IrqGuard guard;
         ok = HAL_FDCAN_AddMessageToTxFifoQ(handle, &tx, padded) == HAL_OK;
     }
@@ -445,7 +448,7 @@ uint32_t MotorBase::txStdId() const { return m_tx_std_id; }
 
 uint32_t MotorBase::rxStdId() const { return m_rx_std_id; }
 
-} // namespace motor
+} // 命名空间 motor
 
 extern "C" ITCM_FUNC void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs) {
     if ((RxFifo0ITs & (FDCAN_IT_RX_FIFO0_NEW_MESSAGE

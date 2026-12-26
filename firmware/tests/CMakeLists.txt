@@ -47,3 +47,8 @@ add_executable(supercap_gears supercap_gears.cpp
 target_include_directories(supercap_gears PRIVATE supercap_host ../Users/algo ../Users/modules/supercap
     ../Users/modules/power ../Users/state ../Users/utility ../Users/modules/ui)
 add_test(NAME supercap_gears COMMAND supercap_gears)
+
+add_executable(roll_control roll_control.cpp ../Users/modules/roll/roll.cpp)
+target_include_directories(roll_control PRIVATE roll_host supercap_host
+    ../Users/modules/roll ../Users/modules/chassis ../Users/state ../Users/utility ../Users/modules/motor)
+add_test(NAME roll_control COMMAND roll_control)

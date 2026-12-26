@@ -117,7 +117,7 @@ namespace remote
             st.ly = normalizeStick(pkt.left_stick_y, g_cfg.stick_deadband);
             st.lx = normalizeStick(pkt.left_stick_x, g_cfg.stick_deadband);
             st.wheel = normalizeStick(pkt.wheel, g_cfg.stick_deadband);
-            st.switch_state = static_cast<std::uint8_t>(pkt.switch_state); // C=0 N=1 S=2
+            st.switch_state = static_cast<std::uint8_t>(pkt.switch_state); // 档位编码为 C=0、N=1、S=2
             st.pause_btn = static_cast<std::uint8_t>(pkt.pause_btn);
             st.custom_left = static_cast<std::uint8_t>(pkt.custom_left);
             st.custom_right = static_cast<std::uint8_t>(pkt.custom_right);

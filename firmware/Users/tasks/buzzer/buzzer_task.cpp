@@ -10,6 +10,12 @@
 namespace {
 std::atomic<melody::Request> pending{melody::Request::None};
 std::atomic<bool> remote_loss{false};
+std::atomic<bool> boot_ready{false};
+}
+
+void buzzer_task::setBootReady(bool ready)
+{
+    boot_ready.store(ready, std::memory_order_relaxed);
 }
 
 void melody::setRemoteLoss(bool lost)
@@ -22,12 +28,12 @@ void melody::request(Request value)
     pending.store(value);
 }
 
-// Task states
+// 任务状态
 enum BuzzerTaskState
 {
-    STATE_IDLE, // Waiting for next command
-    STATE_PLAYING, // Currently playing a tone
-    STATE_DELAY_BETWEEN // Delay between tones
+    STATE_IDLE, // 等待下一条指令
+    STATE_PLAYING, // 正在播放提示音
+    STATE_DELAY_BETWEEN // 两次提示音之间的间隔
 };
 
 struct BuzzerTaskContext
@@ -40,7 +46,7 @@ struct BuzzerTaskContext
 
 extern "C" void StartBuzzerTask(void* argument)
 {
-    // Initialize Buzzer with TIM12 and selected channel
+    // 使用 TIM12 和指定通道初始化蜂鸣器
     auto buzzer = Buzzer(&htim12, TIM_CHANNEL_2);
 
     BuzzerTaskContext ctx{};
@@ -52,16 +58,14 @@ extern "C" void StartBuzzerTask(void* argument)
 
     uint32_t last_wake_time = osKernelGetTickCount();
 
-    /* Infinite loop */
+    /* 任务主循环 */
     for (;;)
     {
         constexpr uint32_t TASK_PERIOD_MS = 50, MUSIC_PERIOD_MS = 5;
-        const auto music = automatic.select(pending.exchange(melody::Request::None),
-                                            remote_loss.load(), chassis_cmd::alarmSound(), player.current);
         const uint32_t current_time = osKernelGetTickCount();
         const uint32_t elapsed = current_time - last_wake_time;
 
-        // Update buzzer timing
+        // 更新蜂鸣器计时
         if (elapsed > 0)
         {
             buzzer.update(elapsed);
@@ -71,20 +75,25 @@ extern "C" void StartBuzzerTask(void* argument)
         {
         case STATE_IDLE:
             {
-                // Try to receive a command from queue (non-blocking)
+                // 尝试从队列中读取指令，不阻塞等待
                 const osStatus_t status = cmd::get(ctx.current_cmd, 0);
-                // Music never occupies an alarm queue slot. Any queued tone cancels it.
+                // 首次播放等四轮就绪且报警队列空闲，避免上电时序不同吞掉请求。
+                const auto music = automatic.select(
+                    pending.exchange(melody::Request::None), remote_loss.load(),
+                    chassis_cmd::alarmSound(), player.current,
+                    status == osErrorResource && boot_ready.load(std::memory_order_relaxed));
+                // 音乐不占用报警队列。收到队列中的提示音指令时，立即停止音乐。
                 player.tick(buzzer, current_time, music, status != osErrorResource);
                 if (status == osOK)
                 {
-                    // command received
+                    // 已收到指令
                     ctx.times_remaining = ctx.current_cmd.times;
                     if (ctx.times_remaining == 0)
                     {
                         ctx.times_remaining = 1;
                     }
 
-                    // Start first tone
+                    // 开始播放第一次提示音
                     buzzer.start(ctx.current_cmd.tone, ctx.current_cmd.duration);
 
                     ctx.state = STATE_PLAYING;
@@ -94,20 +103,20 @@ extern "C" void StartBuzzerTask(void* argument)
 
         case STATE_PLAYING:
             {
-                // Check if current tone has finished
+                // 检查当前提示音是否播放完毕
                 if (!buzzer.isRunning())
                 {
                     ctx.times_remaining--;
 
                     if (ctx.times_remaining > 0)
                     {
-                        // Play tone again after a short delay (e.g., 100ms)
-                        ctx.delay_counter = 100; // 100ms delay between tones
+                        // 短暂间隔后重复播放提示音，例如间隔 100 ms
+                        ctx.delay_counter = 100; // 两次提示音间隔 100 ms
                         ctx.state = STATE_DELAY_BETWEEN;
                     }
                     else
                     {
-                        // All tones played, go back to idle
+                        // 所有提示音均已播放完毕，返回空闲状态
                         ctx.state = STATE_IDLE;
                     }
                 }
@@ -118,7 +127,7 @@ extern "C" void StartBuzzerTask(void* argument)
             {
                 if (elapsed >= ctx.delay_counter)
                 {
-                    // Delay finished, play next tone
+                    // 间隔结束，播放下一次提示音
                     buzzer.start(ctx.current_cmd.tone, ctx.current_cmd.duration);
                     ctx.state = STATE_PLAYING;
                 }

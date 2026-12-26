@@ -31,14 +31,14 @@ namespace
                             one::pid::WithIntegralLimit,
                             one::pid::WithDeadband,
                             one::pid::WithOutputLimit> g_pid{PID_CFG};
-} // namespace
+} // 匿名命名空间
 
 extern "C" void StartHeaterTask(void* argument)
 {
     /* USER CODE BEGIN StartHeaterTask */
     (void)argument;
 
-    // 5s 之后再开始，避免hard fault之后把IMU烧了
+    // 延迟 5 秒再开始加热，降低发生硬件故障异常后 IMU 过热损坏的风险。
     osDelay(5000);
 
     HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_4);

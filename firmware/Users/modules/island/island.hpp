@@ -9,7 +9,7 @@ namespace island
         rightTrack = 0, leftTrack = 1, leftLeg = 2, rightLeg = 3
     };
 
-    // Chassis task only. A complete calibration alone never authorizes transmission.
+    // 仅供底盘任务调用。完成标定后仍需单独授权才能发送指令。
     inline constexpr bool kAllowTx = false;
     namespace motion { enum class Phase; }
     [[nodiscard]] bool configured();

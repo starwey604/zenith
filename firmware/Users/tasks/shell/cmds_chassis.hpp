@@ -62,7 +62,7 @@ void cmd_cap_power(float watts);
 void cmd_cap_auto(std::string_view arg);
 // SC4 加速档开关（也可按遥控暂停键）：cap_gear on|off
     void cmd_cap_gear(std::string_view arg);
-    // TEST ONLY: bypass the wheel power budget and safety target derating.
+    // 仅供测试。跳过车轮功率预算限制和安全目标降额。
     void cmd_cap_gear_force(std::string_view arg);
 // SC4 加速量（W，默认 30）：cap_boost <watts>
 void cmd_cap_boost(float watts);
@@ -79,4 +79,4 @@ void cmd_buzz();
 // 登岛四轴在线、位置、速度、电流和温度
 void cmd_island();
 
-} // namespace shell_chassis
+} // 命名空间 shell_chassis

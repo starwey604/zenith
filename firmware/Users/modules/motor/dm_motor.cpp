@@ -33,7 +33,7 @@ void put_u16_le(uint8_t* dst, const uint16_t value)
     dst[1] = static_cast<uint8_t>((value >> 8) & 0xFFU);
 }
 
-} // namespace
+} // 匿名命名空间
 
 namespace motor {
 DmMotor::DmMotor(FDCAN_HandleTypeDef *can_handle, const DmMotorConfig &config)
@@ -164,4 +164,4 @@ void DmMotor::setModel(const float p_min, const float p_max,
     m_kd_min = kd_min; m_kd_max = kd_max;
 }
 
-} // namespace motor
+} // 命名空间 motor

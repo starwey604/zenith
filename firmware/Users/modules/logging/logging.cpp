@@ -21,8 +21,8 @@ namespace
     constexpr size_t LOG_BUF_SIZE = 256;
     char g_log_buf[LOG_BUF_SIZE];
     __attribute__((section(".RAM_D2"), aligned(32))) uint8_t g_dma_tx_buf[LOG_BUF_SIZE];
-    // All text producers use a try-lock, including formatting. Never spin if
-    // a higher-priority control task interrupts the current writer.
+    // 所有文本写入方均采用非阻塞方式尝试加锁，格式化也在锁内完成。
+    // 高优先级控制任务抢占当前写入方时，禁止自旋等待。
     std::atomic_flag busy = ATOMIC_FLAG_INIT;
     std::atomic<unsigned> dropped{0};
     std::atomic<bool> streaming{false};
@@ -76,7 +76,7 @@ void log_raw(const char* str, int len)
 
 unsigned log_dropped() { return dropped.load(); }
 
-// Mode changes and log_service run on the same shell task.
+// 模式切换和 log_service 在同一 Shell 任务中执行。
 void log_stream_mode(int enabled)
 {
     streaming.store(enabled != 0);

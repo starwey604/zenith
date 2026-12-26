@@ -5,7 +5,7 @@
 
 namespace supercap::safety {
 
-// Only fresh, usable feedback can release a low-energy cutoff.
+// 只有最新且可用的反馈才能解除低能量切断状态。
 inline constexpr std::uint8_t kCutoffPct = 5;
 inline constexpr std::uint8_t kRestartPct = 10;
 constexpr bool nextHold(bool held, std::uint8_t pct, bool available)
@@ -14,10 +14,10 @@ constexpr bool nextHold(bool held, std::uint8_t pct, bool available)
     return pct <= kCutoffPct || (held && pct < kRestartPct);
 }
 
-// One latch per source. Missing samples can neither set nor clear a threshold.
+// 每个数据源单独锁存。缺少采样时，既不触发也不解除阈值保护。
 inline constexpr unsigned kLowPct = 15, kRecoverPct = 20;
 inline constexpr float kLowBufferJ = 30.f, kRecoverBufferJ = 40.f;
-// Availability includes the local enable command. Low reserves only lock boost.
+// 判断可用性时需考虑本地使能指令。储备不足时仅锁定加速档。
 constexpr bool noAssist(bool online, bool available, unsigned pct)
 {
     return !online || !available || pct > 100U;
@@ -55,8 +55,8 @@ struct Input {
     bool fault_safe{false};
     bool energy_hold{false};
     bool low_energy{}, low_buffer{}, manual{};
-    // TEST ONLY: cap_gear_force lets the 300 W preset bypass the protection
-    // derating and the normal 255 W manual ceiling. fault_safe still wins.
+    // 仅供测试。cap_gear_force 允许 300 W 预设跳过保护降额
+    // 和常规的 255 W 手动上限，fault_safe 仍具有更高优先级。
     bool test_bypass{};
     float manual_w{};
 };
@@ -78,8 +78,8 @@ inline float slew(float previous, const Decision& d, float step)
     return previous + std::clamp(d.target_w - previous, -step, step);
 }
 
-// Stateless safety policy. Slew limiting and the 500 Hz motor limiter remain
-// in chassis_task. This module only computes safe bounds and mode decisions.
+// 安全策略不保存状态。变化率限制和 500 Hz 电机功率限制仍由
+// chassis_task 执行，本模块只计算安全边界并决定工作模式。
 [[nodiscard]] Decision evaluate(const Input& input, float requested_boost_w);
 
-} // namespace supercap::safety
+} // 命名空间 supercap::safety

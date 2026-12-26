@@ -33,7 +33,7 @@ namespace island
         bool initialized{};
         bool config_ok{true};
 
-        // The CAN ISR is the only writer to each raw sample.
+        // 每份原始采样只有 CAN 接收中断可以写入。
         void receive(void* context, const std::uint8_t* data, std::uint32_t length)
         {
             auto& slot = *static_cast<Receiver*>(context);
@@ -93,7 +93,7 @@ namespace island
     void poll(float)
     {
         if (!registered) return;
-        // Convert outside the ISR. The chassis task owns this snapshot.
+        // 在中断外进行换算。该快照由底盘任务独占。
         static IslandState snapshot{};
         static_assert(snapshot.motors.size() == kCount);
         const auto previous = snapshot.online_mask;
@@ -138,7 +138,7 @@ namespace island
 
     namespace
     {
-        // Construct only in the chassis task, before starting motion.
+        // 仅在底盘任务中构造，且须在开始运动前完成。
         control::Controller& controller()
         {
             static control::Controller instance(control::kSettings, kMotors, kAllowTx);

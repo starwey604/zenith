@@ -3,7 +3,7 @@
 
 namespace island
 {
-    // All limits require commissioning. Speeds are in feedback coordinates (rad/s).
+    // 所有限值均需实机标定。速度采用反馈坐标系，单位为 rad/s。
     struct StopLimits
     {
         float gyro{}, wheel{}, track{};

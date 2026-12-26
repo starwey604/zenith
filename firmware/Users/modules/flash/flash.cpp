@@ -143,7 +143,7 @@ bool check_addr_len(uint32_t addr, uint32_t len)
     return (len != 0) && (addr < flash::CHIP_SIZE) && ((addr + len) <= flash::CHIP_SIZE);
 }
 
-} // namespace
+} // 匿名命名空间
 
 namespace flash
 {
@@ -471,4 +471,4 @@ Status chip_erase()
     return wait_busy(120000);
 }
 
-} // namespace flash
+} // 命名空间 flash

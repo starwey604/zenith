@@ -8,7 +8,7 @@
 
 extern "C" void StartArmTask(void*)
 {
-    // Registration only: do not enable the joint, change modes, or send motion frames.
+    // 仅注册关节，禁止使能、切换模式或发送运动指令帧。
     static motor::DmMotor joint(&hfdcan1, {.can_id = 0x01, .master_id = 0x11});
     if (!motor::MotorBase::initBus(&hfdcan1))
     {
@@ -16,14 +16,14 @@ extern "C" void StartArmTask(void*)
         osThreadExit();
     }
 
-    // Six joints: 6 TX + 6 RX = 12 frames/cycle. At 250 Hz that's 3000 frames/s
-    // (~35-40% load on 1 Mbps Classic CAN); at 1 kHz it exceeds bus capacity.
+    // 六个关节每周期发送和接收各 6 帧，共 12 帧。按 250 Hz 计算，每秒共 3000 帧，
+    // 约占 1 Mbps 经典 CAN 总线带宽的 35%～40%。若提高到 1 kHz，将超出总线容量。
     constexpr uint32_t kControlPeriodMs = 4;
     uint32_t next_tick = osKernelGetTickCount();
     for (;;)
     {
-        // Future control: read state::get<CustomControllerState>(), interpolate
-        // targets with Hermite, and apply gravity compensation here.
+        // 后续在此读取 state::get<CustomControllerState>()，
+        // 对目标值进行埃尔米特插值，并加入重力补偿。
         const auto fb = joint.feedback();
         ArmState snapshot{};
         snapshot.position_rad[0] = fb.position_rad;

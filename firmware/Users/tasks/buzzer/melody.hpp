@@ -12,8 +12,11 @@ void setRemoteLoss(bool lost);
 struct Automatic {
     bool first = true, previous_loss = false;
 
-    Request select(Request manual, bool lost, bool sound, Request current)
+    Request select(Request manual, bool lost, bool sound, Request current, bool boot_ready = true)
     {
+        // 等待期间保留一次开机请求。静音、手动操作和失联提醒仍优先处理。
+        if (first && !boot_ready && manual == Request::None && !lost && sound)
+            return Request::None;
         const bool boot = first;
         const bool edge = lost && !previous_loss;
         first = false;
@@ -27,7 +30,7 @@ struct Automatic {
     }
 };
 
-// Equal temperament, MIDI 48 (C3) through 95 (B6). Zero means rest.
+// 采用十二平均律，MIDI 音高范围为 48（C3）至 95（B6），0 表示休止。
 inline constexpr unsigned table[] = {
         131,139,147,156,165,175,185,196,208,220,233,247,
         262,277,294,311,330,349,370,392,415,440,466,494,
@@ -40,7 +43,7 @@ constexpr unsigned hz(int midi)
 }
 
 struct Note { std::uint8_t midi, units; };
-// Short single-voice arrangement in F# minor. A rest separates the phrases.
+// 升 F 小调的单声部短曲，乐句之间以休止符分隔。
 inline constexpr Note bad_apple[] = {
     {66,1},{68,1},{69,1},{71,1},{73,2},{78,2},{76,2},{73,2},{78,2},{76,2},
     {73,1},{71,1},{69,1},{68,1},{66,1},{68,1},{69,1},{71,1},{73,2},{71,2},{69,2},{68,2},
@@ -50,7 +53,7 @@ inline constexpr Note bad_apple[] = {
     {66,1},{68,1},{69,1},{71,1},{73,2},{76,2},{78,6},{0,2}
 };
 
-// Tori no Uta opening, sixteenth-note units at 112 BPM.
+// 《鸟之诗》开头片段，以十六分音符为时值单位，速度为每分钟 112 拍。
 inline constexpr Note tori[] = {
     {71,4},{73,2},{74,2},{81,2},{71,1},{74,3},{78,2},{76,1},{78,12},{0,3},
     {76,2},{78,2},{81,2},{78,2},{73,2},{74,2},{73,4},{73,2},{71,1},{66,12},{0,3},
@@ -83,7 +86,7 @@ struct Player {
         const std::span<const Note> score = bird ? std::span<const Note>(tori) : std::span<const Note>(bad_apple);
         const auto deadline = [&] { return bird ? end_units * 15000U / 112U : end_units * 30000U / 138U; };
         const auto elapsed = now - start_ms;
-        // Absolute beat deadlines prevent accumulated RTOS rounding error.
+        // 按绝对时间安排各拍，避免 RTOS 计时取整误差累积。
         while (elapsed >= deadline())
         {
             if (index == score.size())

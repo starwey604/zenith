@@ -17,7 +17,7 @@ enum class C620Error : uint8_t {
 
 enum class LoopMode : uint8_t {
     speed_only = 0,
-    speed_current = 2,// speed PID -> current PID (closes on C620 ammeter) -> command
+    speed_current = 2,// 速度环 PID → 电流环 PID（使用 C620 实测电流闭环）→ 电流指令
 };
 
 struct DjiM3508Config {

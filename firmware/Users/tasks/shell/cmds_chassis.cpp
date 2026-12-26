@@ -81,8 +81,8 @@ namespace shell_chassis
                             static_cast<double>(want[2]), static_cast<double>(want[3]));
                 }
             }
-        } // namespace selftest
-    } // anonymous namespace
+        } // 命名空间 selftest
+    } // 匿名命名空间
 
     void cmd_chassis()
     {
@@ -126,11 +126,12 @@ namespace shell_chassis
         // 小陀螺实时转速 vs 预算上限：打杆时两者会差开（自转给平移让路）
         {
             const auto cs = state::get<ChassisCommandState>();
-            const auto sw = chassis_cmd::spin().wave;
+            const auto drive = state::get<ChassisState>();
+            const auto sw = chassis_cmd::spin().effective(drive.protection_gear).wave;
             log_inf("  spin: omega=%+.2f rad/s  cap=%.2f rad/s  wave=%s",
                     static_cast<double>(cs.spin_omega),
                     static_cast<double>(cs.spin_cap),
-                    (sw == chassis_cmd::SpinWave::constant) ? "const"
+                    drive.fast_gear ? "fast-cap" : (sw == chassis_cmd::SpinWave::constant) ? "const"
                         : (sw == chassis_cmd::SpinWave::sine) ? "sine" : (sw == chassis_cmd::SpinWave::fusion ? "fusion" : "bias"));
         }
 
@@ -672,11 +673,16 @@ namespace shell_chassis
                             chassis_def::kWheelRadiusM;
             return k * omega;
         }
-    } // namespace spin_util
+    } // 命名空间 spin_util
 
     void cmd_spin()
     {
-        const auto t = chassis_cmd::spin();
+        const auto drive = state::get<ChassisState>();
+        const auto requested = chassis_cmd::spin();
+        const auto t = requested.effective(drive.protection_gear);
+        log_inf("spin: configured=%s selected=%s output=%s",
+                spin_util::waveName(requested.wave), spin_util::waveName(t.wave),
+                !drive.spin_mode ? "idle" : drive.fast_gear ? "fast-cap" : spin_util::waveName(t.wave));
 
         // 各波形的最小/最大自转角速度
         float min_w = t.rate_rad_s;
@@ -735,10 +741,11 @@ namespace shell_chassis
                            chassis_def::kWheelRadiusM;
         const float budget = chassis_def::kMaxWheelRadS * chassis_def::kSpinWheelBudgetRatio;
         const float cap_full_stick =
-            (budget - chassis_def::kRemoteMaxLinearMps / chassis_def::kWheelRadiusM) / kArm;
+            (budget - chassis_def::driveLimits(drive.fast_gear, drive.protection_gear).linear /
+                          chassis_def::kWheelRadiusM) / kArm;
         const float needed_full_stick =
             chassis_def::kSpinMinRadS * kArm +
-            chassis_def::kRemoteMaxLinearMps / chassis_def::kWheelRadiusM;
+            chassis_def::driveLimits(drive.fast_gear, drive.protection_gear).linear / chassis_def::kWheelRadiusM;
         const float scale_full_stick =
             (needed_full_stick > budget) ? (budget / needed_full_stick) : 1.0f;
         log_inf("  translate: shrink ripple first, then slow down; floor %.1f rad/s"
@@ -774,7 +781,8 @@ namespace shell_chassis
         auto t = chassis_cmd::spin();
         t.rate_rad_s = rad_s;
         chassis_cmd::setSpin(t);
-        const float peak = spin_util::peakWheelRadS(rad_s + t.amp_rad_s);
+        const float peak = spin_util::peakWheelRadS(rad_s +
+            t.effective(state::get<ChassisState>().protection_gear).amp_rad_s);
         log_inf("[spin_rate] floor %.2f rad/s, peak wheel %.1f rad/s (%u%%)%s",
                 static_cast<double>(rad_s),
                 static_cast<double>(peak),
@@ -790,7 +798,7 @@ namespace shell_chassis
             return;
         }
         auto t = chassis_cmd::spin();
-        t.amp_rad_s = amp;
+        t.fusion_amp_rad_s = amp;
         t.fusion_scale = scale;
         chassis_cmd::setSpin(t);
         log_inf("[spin_fusion] amp=%.2f rad/s scale=%.2fx",
@@ -1064,4 +1072,4 @@ namespace shell_chassis
         island::printStatus();
     }
 
-} // namespace shell_chassis
+} // 命名空间 shell_chassis

@@ -5,29 +5,29 @@
 #include "cmsis_os2.h"
 
 // -----------------------------------------------------------------------------
-// WS2812B timing with SPI6 @ ~6 MHz
+// SPI6 时钟约为 6 MHz 时的 WS2812B 时序
 // -----------------------------------------------------------------------------
-// 8 SPI bits (1 byte) encode 1 WS2812 bit, duration ~1.3 us
+// 每 8 个 SPI 位（1 字节）编码 1 个 WS2812 数据位，耗时约 1.3 μs
 //
-// Match the Zephyr config that is known to light this board:
-//   frame-format = TI
-//   spi-one-frame = 0x70
-//   spi-zero-frame = 0x40
-// Reset:          0x00 = low level, keep > 50us
+// 沿用已在本板验证可点亮灯珠的 Zephyr 配置
+//   帧格式 frame-format = TI
+//   逻辑 1 的编码 spi-one-frame = 0x70
+//   逻辑 0 的编码 spi-zero-frame = 0x40
+// 复位时发送 0x00，保持低电平超过 50 μs
 // -----------------------------------------------------------------------------
 static constexpr uint8_t WS2812_LOGIC_1  = 0x70;
 static constexpr uint8_t WS2812_LOGIC_0  = 0x40;
 static constexpr uint8_t WS2812_RST_BYTE = 0x00;
 
 static constexpr uint32_t WS2812_LED_COUNT      = 1;
-static constexpr uint32_t WS2812_BYTES_PER_LED  = 24; // 24 WS2812 bits per LED
+static constexpr uint32_t WS2812_BYTES_PER_LED  = 24; // 每颗灯珠使用 24 个 WS2812 数据位
 static constexpr uint32_t WS2812_RESET_PULSE_MS = 1;
 static constexpr uint32_t WS2812_DATA_BUF_SIZE  = WS2812_BYTES_PER_LED * WS2812_LED_COUNT;
 
-// BDMA can reliably read SRAM4 (RAM_D3) on H7; avoid DTCM for DMA source.
+// H7 的 BDMA 可可靠读取 SRAM4（RAM_D3），避免将 DMA 源放在 DTCM。
 static uint8_t ws2812_tx_buf[WS2812_DATA_BUF_SIZE] __attribute__((section(".RAM_D3")));
 
-// Current color
+// 当前颜色
 static uint8_t color_r = 0;
 static uint8_t color_g = 0;
 static uint8_t color_b = 0;
@@ -54,7 +54,7 @@ static void ws2812_force_reset_pulse(void)
 }
 
 /**
- * @brief 将 1 个字节编码为 8 个 SPI 字节（MSB first）。
+ * @brief 将 1 个字节编码为 8 个 SPI 字节，高位在前。
  */
 static void ws2812_encode_byte(uint8_t val, uint8_t *dst)
 {

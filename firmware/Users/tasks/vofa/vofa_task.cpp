@@ -45,8 +45,8 @@ namespace
 
     // JustFloat 帧尾：+Inf 的 IEEE754 表示。
     constexpr uint32_t FRAME_TAIL_WORD = 0x7F800000u;
-    constexpr uint32_t kPeriodMs = 10;              // idle polling delay
-    constexpr uint32_t kInterFrameDelayMs = 1;      // TX itself is about 8.3 ms at 115200 baud
+    constexpr uint32_t kPeriodMs = 10;              // 空闲时的轮询间隔
+    constexpr uint32_t kInterFrameDelayMs = 1;      // 波特率为 115200 时，发送一帧完整数据约需 8.3 ms
     constexpr uint32_t kTxTimeoutMs = 12;
 
     // 底盘减速比 + 输出轴 rad/s -> 转子 rpm
@@ -89,7 +89,7 @@ namespace
         writeChannel(16, pl.energy_pct);
         writeChannel(17, pl.p_ref_w);
         writeChannel(18, pl.boost_eff_w);
-        writeChannel(19, static_cast<float>(HAL_GetTick()));   // t_ms
+        writeChannel(19, static_cast<float>(HAL_GetTick()));   // 时间戳 t_ms，单位为毫秒
         writeChannel(20, pl.p_meas_lpf_w);                     // LPF 实测功率
         writeChannel(21, pl.outer_correction_w);               // 外环修正量
         writeChannel(22, pl.p_eff_w);                          // 外环输出目标
@@ -144,7 +144,7 @@ namespace
         writeChannel(6, pl.energy_pct);
         writeChannel(7, chassis);
     }
-} // namespace
+} // 匿名命名空间
 
 extern "C" void VofaSetMode(const int mode)
 {
@@ -189,7 +189,7 @@ extern "C" void StartVofaTask(void* argument)
             continue;
         }
 
-        // Let any text DMA already in flight complete before streaming.
+        // 启动数据流前，先等待正在进行的文本 DMA 发送完成。
         if (huart10.gState != HAL_UART_STATE_READY) { osDelay(1); continue; }
         const size_t channels = (mode == VOFA_MODE_POWER) ? CHANNELS_POWER : CHANNELS;
         const size_t frame_size = (mode == VOFA_MODE_POWER) ? FRAME_SIZE_POWER : FRAME_SIZE;
@@ -210,7 +210,7 @@ extern "C" void StartVofaTask(void* argument)
             g_last_rc.store(static_cast<uint8_t>(rc), std::memory_order_relaxed);
         }
 
-        // Yield after the blocking transfer. 精简帧更短（36 B≈3.1 ms），多睡一点
+        // 阻塞发送结束后让出处理器。精简帧较短（36 字节，约 3.1 ms），适当延长等待时间，
         // 保持约 100 Hz，避免把 UART10 占满。
         osDelay(mode == VOFA_MODE_POWER ? 7 : kInterFrameDelayMs);
     }
