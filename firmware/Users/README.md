@@ -27,7 +27,7 @@ CubeMX 生成的 Core/（外设初始化、中断入口）
 1. **modules → tasks**：模块不得 include 任何 `*_task.hpp`，也不得调用 task 里的函数。
 2. **task → task**：两个任务之间只通过 `state::`（单向数据）和 `cmd::`（命令队列）通信，不得互相 include。
 3. **跨总线抢占**：一条 CAN 总线只能由一个 task 负责 `initBus` + `flushBus`（底盘 `hfdcan2`、机械臂 `hfdcan1`）。
-4. **在 1 kHz 控制环里调 `log_inf`**：它是阻塞 DMA，一行 6–8 ms。
+4. **在 500 Hz 底盘控制环里频繁打印日志**。每周期只有 2 ms，应限制日志频率，避免格式化耗时和队列积压。
 
 ## 新增模块的标准动作（三步，缺一不可）
 

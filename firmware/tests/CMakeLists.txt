@@ -17,4 +17,33 @@ else()
 endif()
 
 enable_testing()
+add_executable(protected_drive protected_drive.cpp ../Users/algo/ChassisPowerLimiter.cpp)
+target_include_directories(protected_drive PRIVATE ../Users/tasks/chassis ../Users/modules/chassis ../Users/algo)
+add_test(NAME protected_drive COMMAND protected_drive)
+add_executable(buzzer_melody buzzer_melody.cpp)
+add_test(NAME buzzer_melody COMMAND buzzer_melody)
 add_test(NAME sc3_power_limiter COMMAND sc3_power_limiter)
+
+add_executable(island_rx island_rx.cpp)
+target_include_directories(island_rx PRIVATE ../Users/modules/island ../Users/modules/motor)
+add_test(NAME island_rx COMMAND island_rx)
+
+add_executable(island_sim island_sim.cpp)
+target_include_directories(island_sim PRIVATE ../Users/modules/island ../Users/modules/motor)
+add_test(NAME island_sim COMMAND island_sim)
+
+add_executable(island_control island_control.cpp)
+target_include_directories(island_control PRIVATE ../Users/modules/island ../Users/modules/motor)
+target_include_directories(island_control PRIVATE ../Users/tasks/chassis ../Users/modules/chassis ../Users/modules/ui ../Users/algo)
+foreach(stage P2 P3 P4 P5 remote keyboard drive interlock)
+    add_test(NAME island_${stage} COMMAND island_control ${stage})
+endforeach()
+
+add_executable(supercap_gears supercap_gears.cpp
+    ../Users/algo/ChassisPowerLimiter.cpp
+    ../Users/modules/supercap/supercap.cpp
+    ../Users/modules/supercap/supercap_safety.cpp
+    ../Users/modules/power/power_outer.cpp)
+target_include_directories(supercap_gears PRIVATE supercap_host ../Users/algo ../Users/modules/supercap
+    ../Users/modules/power ../Users/state ../Users/utility ../Users/modules/ui)
+add_test(NAME supercap_gears COMMAND supercap_gears)

@@ -25,6 +25,7 @@ public:
      * @param duration Duration in milliseconds
      */
     void start(uint8_t tone, uint32_t duration);
+    void startMusicHz(uint32_t hz, uint32_t duration_ms);
 
     /**
      * @brief Stop buzzer immediately
@@ -73,7 +74,7 @@ private:
      * @brief Set PWM frequency for the timer
      * @param frequency Desired frequency in Hz
      */
-    void setPwmFrequency(uint32_t frequency) const;
+    void setPwmFrequency(uint32_t frequency, uint32_t clock_hz) const;
 };
 
 #endif //INC_4PI_BUZZER_HPP

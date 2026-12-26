@@ -3,6 +3,7 @@
 // 仅供 chassis_task/ 目录下的 .cpp 文件包含，不对外暴露。
 
 #include "chassis_def.hpp"
+#include "chassis_safety.hpp"
 #include "MecanumSolver.hpp"
 #include "dji_m3508.hpp"
 #include "cmd_queue.hpp"
@@ -78,15 +79,6 @@ inline WheelSpeeds cornerToWheel(const std::array<float, algo::kWheelCount>& cor
 
 // ---- 故障类型 ---------------------------------------------------------------
 
-enum FaultBit : std::uint8_t
-{
-    kFaultWheelLost  = 1U << 0,
-    kFaultMotorError = 1U << 1,
-    kFaultOverTemp   = 1U << 2,
-    kFaultBusOff     = 1U << 3,
-    kFaultRemoteLost = 1U << 4,
-};
-
 struct FaultMonitor
 {
     std::uint8_t  flags        = 0;
@@ -105,20 +97,6 @@ struct AlarmPattern
     std::uint16_t times;
     std::uint16_t duration;
 };
-
-struct MelodyNote
-{
-    std::uint8_t  tone;
-    std::uint16_t duration;
-    std::uint16_t gap;
-};
-
-constexpr MelodyNote kTwinkle[] = {
-    {1,170,40},{1,170,40},{5,170,40},{5,170,40},{6,170,40},
-    {6,170,40},{5,340,90},{4,170,40},{4,170,40},{3,170,40},
-    {3,170,40},{2,170,40},{2,170,40},{1,380,0},
-};
-constexpr std::size_t kTwinkleCount = sizeof(kTwinkle) / sizeof(kTwinkle[0]);
 
 // ---- 故障辅助函数 -----------------------------------------------------------
 

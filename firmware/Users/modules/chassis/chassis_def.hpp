@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cmath>
 
 
 // All chassis parameters that are worth touching by hand live here.
@@ -81,9 +82,26 @@ namespace chassis_def
 // 只有裁判下发**更低**的值时才真正收紧（只降不升）。见 chassis_cmd::refLimitEnabled()。
 constexpr std::uint8_t kTeamChassisLimitW = 50;
 
-    // 键鼠模式的转向角速度：鼠标只有 ±1 两档，用摇杆的 2.5 rad/s 会觉得太慢，
-    // 这里给更高的上限让转向跟手感更好。
-    constexpr float kKeyboardMaxYawRadS = 5.0f;
+    struct DriveLimits { float linear, yaw; };
+    constexpr float kProtectLinearMps = 1.2f;
+    constexpr float kProtectAccelMps2 = 3.0f;
+    constexpr float kProtectDriveCurrentA = 6.0f;
+    constexpr DriveLimits driveLimits(bool fast, bool protect = false)
+    {
+        if (protect) return {kProtectLinearMps, kRemoteMaxYawRadS};
+        return fast ? DriveLimits{kFastMaxLinearMps, kFastMaxYawRadS}
+                    : DriveLimits{kRemoteMaxLinearMps, kRemoteMaxYawRadS};
+    }
+
+    // Keep diagonal translation inside the same speed limit as single-axis input.
+    inline void clampProtectedTranslation(float& vx, float& vy)
+    {
+        const float speed_sq = vx * vx + vy * vy;
+        if (speed_sq <= kProtectLinearMps * kProtectLinearMps) return;
+        const float scale = kProtectLinearMps / std::sqrt(speed_sq);
+        vx *= scale;
+        vy *= scale;
+    }
 
     // ---------------------------------------------------------------- 小陀螺（C5）
     // 轮速换算：纯自转 |v_wheel| = (半轴距+半轮距)/轮半径 × ω ≈ 5.26 × ω，上限 40。
@@ -98,17 +116,18 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
     constexpr float kSpinMinRadS = 2.0f;
     constexpr float kSpinRateSlewRadS2 = 20.0f; // 只限加速，减速立即生效
 
-    // 正弦：sine 过零会停住；bias 在 [rate, rate+amp] 起伏、不过零（默认）。
+    // Single-sine fallback and independent three-harmonic defaults.
     constexpr float kSpinSineAmpRadS = 1.0f;
     constexpr float kSpinSineFreqHz  = 0.5f;
-    constexpr std::uint8_t kSpinWaveDefault = 2; // 0 const / 1 sine / 2 bias
+    constexpr float kSpinFusionAmpRadS = 1.5f;
+    constexpr float kSpinFusionScale = 2.0f;
+    constexpr std::uint8_t kSpinWaveDefault = 3; // 0 const / 1 sine / 2 bias / 3 fusion
 
 
     // 反馈超时：超过这个时间没有收到 C620 回帧就判定该轮掉线。
-    // 1 kHz 反馈下 150 ms 约等于丢掉 150 帧，既不会误判也不会迟钝。
+    // At 500 Hz, 150 ms spans about 75 feedback periods per C620.
 
-    // 上电宽限期：这段时间内不做故障判定。四个 C620 上电到开始回帧有几百毫秒，
-    // 不加宽限的话每次上电都会先闪一下红灯、响两声，属于误报。
+    // Suppress alarms only while waiting for initial ESC feedback.
     constexpr uint32_t kFaultGraceMs = 1200;
     constexpr uint32_t kOfflineTimeoutMs = 150;
 
@@ -122,7 +141,7 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
     // 报警节流：两次蜂鸣之间至少间隔这么久，避免刷爆蜂鸣器队列。
     constexpr uint32_t kAlarmPeriodMs = 1000;
 
-    // 总线诊断的采样周期（每 N 个控制周期查一次，1 kHz 下 10 ms 一次）。
+    // Diagnostics use elapsed milliseconds. 10 ms spans five nominal 500 Hz cycles.
     constexpr uint32_t kBusDiagPeriodMs = 10;
 
     // DriveGate stops stale control independently. A global fault would also
@@ -218,7 +237,7 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
     // 连续 bus-off 重启会指数退避：1x / 2x / 4x / 8x，封顶 5 s。
     constexpr std::uint32_t kCanStartupGuardMs = 500;
 
-    // 底盘 4 个 C620（ESC 1..4）共用的发送帧。登岛的 ESC 5..8 用 0x1FF，各自独占一组。
+    // All four mecanum C620s (ESC 1..4) share 0x200 at 500 Hz.
     constexpr std::uint32_t kCanTxGroupId = 0x200;
 
     // ------------------------------------------------------------- task timing

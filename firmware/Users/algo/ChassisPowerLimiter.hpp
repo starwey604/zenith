@@ -25,6 +25,8 @@ struct MotorPowerModelParams {
     float maxrawcurrent{16000.0f};
 };
 
+enum class PowerMode { Enforce, TestMonitorOnly };
+
 struct PowerLimitResult {
     std::array<float, 4> limitedrawcurrent{};
     float predictedinitialpower_w{};
@@ -46,7 +48,8 @@ public:
     [[nodiscard]] PowerLimitResult limit(
         const std::array<float, 4>& command_raw,
         const std::array<float, 4>& rotor_rpm,
-        float max_total_power_w) const;
+        float max_total_power_w,
+        PowerMode mode = PowerMode::Enforce) const;
 
 private:
     [[nodiscard]] float blendForTotal(float total) const;

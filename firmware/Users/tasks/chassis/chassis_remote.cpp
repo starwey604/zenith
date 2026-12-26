@@ -2,6 +2,7 @@
 // 位置保持、单轮角度保持、登墙翻转（wall_flip）。
 
 #include "chassis_remote.hpp"
+#include "island.hpp"
 #include "chassis_cmd.hpp"
 #include "chassis_def.hpp"
 #include "tactical_state.hpp"
@@ -10,9 +11,11 @@
 #include "dji_m3508.hpp"
 #include "fdcan.h"
 #include "logging.h"
+#include "melody.hpp"
 #include "power_outer.hpp"
 #include "state.hpp"
 #include "supercap.hpp"
+#include <algorithm>
 #include <cmath>
 
 namespace chassis_remote {
@@ -21,7 +24,8 @@ namespace {
 
 // 小陀螺波形状态。只有 chassis 任务调用 step()，不需要加锁。
 // 相位用累加实现（不用 now_ms 直接算正弦，32 位 tick 大了会丢精度）。
-chassis_cmd::SpinTuning g_spin_tuning{};
+chassis_cmd::SpinTuning g_spin_requested{};
+chassis_cmd::SpinWave g_previous_wave{};
 bool  g_spin_tuning_init = false;
 float g_spin_phase       = 0.0f;
 bool  g_spin_entered     = false;
@@ -59,6 +63,16 @@ algo::ChassisTwist applyYaw(algo::ChassisTwist twist,
                         (std::fabs(twist.vw_rad_s) <= yaw_gains.cmd_deadband_rad_s);
     twist.vw_rad_s = vw_out;
     return twist;
+}
+
+// Every early return leaves the remote four-wheel drive path.
+void publishNonDrive(ChassisState& snapshot)
+{
+    supercap::cancelForceTest();
+    snapshot.fast_gear = supercap::fastGear();
+    snapshot.test_unlimited = false;
+    snapshot.timestamp_ms = HAL_GetTick();
+    state::write(snapshot);
 }
 
 /// wall_flip：ESC1 相对定位（位置环串速度环，到位或超时停止）。
@@ -119,7 +133,7 @@ bool handleWallFlip(motor::DjiM3508Motor (&wheels)[4],
             log_wrn("[onwall] timeout at %.3f rad (err %.3f), gave up",
                     static_cast<double>(pos), static_cast<double>(err));
         chassis_cmd::release();
-        state::write(snapshot);
+        publishNonDrive(snapshot);
         motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
         return true;
     }
@@ -137,7 +151,7 @@ bool handleWallFlip(motor::DjiM3508Motor (&wheels)[4],
     for (std::size_t i = 1; i < std::size(wheels); ++i)
         wheels[i].disable();
 
-    state::write(snapshot);
+    publishNonDrive(snapshot);
     motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
     return true;
 }
@@ -166,14 +180,16 @@ static_assert([] {
 
 void disarm(State& s, algo::YawCompensator& yaw)
 {
+    s.protected_drive = {};
     s.sub_mode = 0;
+    s.climb = {};
+    s.interlock = {};
     s.gate.lock();
     s.was_bench = false;
     s.wheel_hold_init = false;
     s.pos_hold_active = s.pos_hold_correcting = false;
     s.pos_hold_arm_ms = 0;
-    s.kb_gear = 0;
-    s.kb_prev_ctrl = s.kb_prev_shift = false;
+    s.keyboard = {};
     s.prev_trigger = s.prev_rbtn = s.prev_lbtn = s.prev_pause = false;
     g_spin_entered = false;
     g_spin_omega = g_spin_phase = g_spin_cap_dbg = 0.0f;
@@ -194,15 +210,7 @@ bool step(State& s,
           bool& drive_all)
 {
     drive_all = false;
-
-    // 离开 SPIN 时清标记，下次进入从头开始计相位；同时把调试量归零，
-    // 否则 chassis 会一直显示上一次退出时的小陀螺转速。
-    if (s.sub_mode != 1)
-    {
-        g_spin_entered = false;
-        g_spin_omega   = 0.0f;
-        g_spin_cap_dbg = 0.0f;
-    }
+    s.translation_demand = {};
 
     auto remote = state::get<RemoteState>();
     // Check the HAL clock directly even if the receiver task has stalled.
@@ -217,6 +225,8 @@ bool step(State& s,
         for (auto& wheel : wheels) wheel.disable();
         motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
         disarm(s, yaw_comp);
+        supercap::setDriveStopped(true);
+        snapshot.fast_gear = false;
     }
 
     // 航向补偿默认跟着档位走（S 档开）。yaw_follow off 之后就不再覆盖，
@@ -235,7 +245,7 @@ bool step(State& s,
     }
 
     // 断线判定带 300 ms 防抖：换档位时遥控可能短暂丢帧，
-    // 不能一丢帧就播小星星（之前换档就响就是这个原因）。
+    // Do not treat the initial wait for a transmitter as a disconnect.
     constexpr std::uint32_t kLossDebounceMs = 300u;
     if (!remote.online)
     {
@@ -246,35 +256,25 @@ bool step(State& s,
         if (long_enough && !s.loss_announced)
         {
             s.loss_announced        = true;
-            s.melody_index          = 0;
-            s.melody_next_ms        = now_ms;
+            if (s.remote_seen) melody::setRemoteLoss(true);
             s.remote_lost_led_until = now_ms + 2000u;
             state::write(LedState{true, 0, 200, 0});
-            log_wrn("[chassis] remote lost: motors off (playing xiaoxingxing, green flash)");
+            log_wrn("[chassis] remote offline: motors off (green flash)");
         }
     }
     else
     {
+        s.remote_seen = true;
         if (s.loss_announced)
+        {
+            melody::setRemoteLoss(false);
             log_inf("[chassis] remote back online (switch=%u)",
                     static_cast<unsigned>(remote.switch_state));
+        }
         s.offline_since_ms = 0;
         s.loss_announced   = false;
     }
     s.remote_was_online = remote.online;
-
-    // 小星星旋律（尊重 buzzer off：静音时不排队）
-    if (chassis_cmd::alarmSound() && s.melody_index < kTwinkleCount)
-    {
-        if (static_cast<std::int32_t>(now_ms - s.melody_next_ms) >= 0)
-        {
-            const MelodyNote& note = kTwinkle[s.melody_index++];
-            chassis_cmd::noteAlarmSource(3);
-            (void)cmd::push(BuzzerCmd{.tone = note.tone, .times = 1,
-                                       .duration = note.duration});
-            s.melody_next_ms = now_ms + note.duration + note.gap;
-        }
-    }
 
     if (s.remote_lost_led_until != 0 &&
         static_cast<std::int32_t>(now_ms - s.remote_lost_led_until) >= 0)
@@ -287,22 +287,27 @@ bool step(State& s,
         for (auto& wheel : wheels) wheel.disable();
         snapshot.target_speed_rad_s.fill(0.0f);
         motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
-        snapshot.timestamp_ms = HAL_GetTick();
-        state::write(snapshot);
+        publishNonDrive(snapshot);
         return true;
     };
     const bool bench = chassis_cmd::benchOverride();
     if (!bench && s.was_bench)
         disarm(s, yaw_comp);
     s.was_bench = bench;
+    if (bench)
+    {
+        supercap::cancelForceTest();
+        snapshot.fast_gear = supercap::fastGear();
+        s.climb = {};
+        s.keyboard = {};
+    }
     if (!bench)
     {
         if (!remote.online)
         {
             if (!lost) return stop();
             snapshot.target_speed_rad_s.fill(0.0f);
-            snapshot.timestamp_ms = HAL_GetTick();
-            state::write(snapshot);
+            publishNonDrive(snapshot);
             return true;
         }
         const bool neutral = remote.ry == 0 && remote.rx == 0 && remote.lx == 0 &&
@@ -313,6 +318,7 @@ bool step(State& s,
             disarm(s, yaw_comp);
         if (!s.gate.accept(remote.online, drive, remote.switch_state <= 1U, neutral))
             return stop();
+        supercap::setDriveStopped(false);
     }
     if (handleWallFlip(wheels, snapshot, dt_s, now_ms)) return true;
     const bool use_remote = remote.online && !bench;
@@ -352,23 +358,73 @@ bool step(State& s,
         if (rbtn_edge) log_inf("[mode] right button pressed");
         if (lbtn_edge) log_inf("[mode] left button pressed");
 
-        // S 档下暂停键：切换"超电加速档"（P_target = DATA[2] + boost）。
-        // 只在自动模式下有意义；能量门限由 supercap::effectiveBoostW() 处理。
-        //
-        // SC6：战术状态禁止时在**遥控层**就拒绝，而不是只让安全层把 boost 收敛
-        // 成 0（否则界面上还在显示 BOOST，操作者会以为已经切了档）。
+        const auto phase = island::phase();
+        if constexpr (island::kAllowTx)
+        {
+            if (island::configured())
+            {
+                const auto imu = state::get<ImuState>();
+                const auto rx = state::get<IslandState>();
+                s.interlock.update(HAL_GetTick(), island::control::kStopLimits,
+                    island::control::kSettings, island_def::kMotors, snapshot, imu.gyro.z,
+                    imu.sample_ms, rx, island::active(), island::releasing());
+            }
+        }
+        const bool available = island::configured() &&
+            (phase != island::motion::Phase::Disabled || s.interlock.prepare);
+        const int previous_mode = s.sub_mode;
+        const bool was_selected = s.climb.selected;
+        const bool consumed = s.climb.update(
+            remote.switch_state == chassis_def::kChassisSwitch, s.sub_mode == 0,
+            lbtn_edge, rbtn_edge, trig_edge, remote.ly, phase,
+            island::control::kSettings.motion.speed_max, available);
+        if (was_selected != s.climb.selected)
+            log_inf("[island] mode=%s TX=%s", s.climb.selected ? "ON" : "OFF",
+                    island::kAllowTx ? "gated" : "disabled");
+        else if (lbtn_edge && !was_selected)
+            log_inf("[island] not entered: check drive mode, stick neutral and fault reset");
+
+        // 子模式切换
+        const bool keyboard_support = s.sub_mode == 2 && Keyboard::legsBusy(island::phase());
+        if (trig_edge && !consumed && !keyboard_support && !s.keyboard.direction)
+        {
+            int want = s.sub_mode;
+            if      (s.dial_zone == 1) want = s.interlock.spin ? 1 : s.sub_mode; // SPIN
+            else if (s.dial_zone == 2) want = 2; // KEYBOARD
+            else                       want = 3; // GIMBAL
+            if (want != s.sub_mode)
+            {
+                s.sub_mode = want;
+                log_inf("[mode] -> %s",
+                        (want == 1) ? "SPIN" : (want == 2) ? "KEYBOARD" : "GIMBAL");
+            }
+        }
+        if (rbtn_edge && s.sub_mode != 0 && !keyboard_support)
+        {
+            s.sub_mode = 0;
+            log_inf("[mode] -> CHASSIS");
+        }
+        if (previous_mode != s.sub_mode)
+        {
+            yaw_comp.reset();
+            s.yaw_holding_dbg = s.pos_hold_active = s.pos_hold_correcting = false;
+            s.pos_hold_arm_ms = 0;
+            s.wheel_hold_init = false;
+        }
         const auto tac_now = static_cast<zenith::tactical::State>(snapshot.tactical_state);
-        if (pause_edge && zenith::tactical::gearLocked(tac_now))
+        const auto action = s.keyboard.gear(s.sub_mode == 2, remote.key_mask, pause_edge,
+                                            supercap::fastGear(), zenith::tactical::gearLocked(tac_now));
+        if (action == Keyboard::GearAction::Reject)
         {
             log_wrn("[cap] boost gear ignored: tactical state %s",
                     zenith::tactical::name(tac_now));
             chassis_cmd::noteAlarmSource(3);
             (void)cmd::push(BuzzerCmd{.tone = 2, .times = 2, .duration = 60});
         }
-        else if (pause_edge && remote.switch_state == chassis_def::kChassisSwitch)
+        else if (action != Keyboard::GearAction::Keep)
         {
             // SC8：整套档位预设切换（常规档 ↔ 加速档）
-            const bool next = !supercap::fastGear();
+            const bool next = action == Keyboard::GearAction::Fast;
             supercap::applyGearPreset(next);
             log_inf("[cap] gear -> %s (ref=%.0f W boost=%.0f W -> P_target=%.0f W, outer=%s)",
                     next ? "FAST" : "NORMAL",
@@ -382,62 +438,25 @@ bool step(State& s,
                                           .times = 2, .duration = 50});
             }
         }
-
-        // S 档下左自定义键：切换超电使能（按一次开，再按一次关）。
-        // 只在 S 档生效，避免在 C/N 档误触改变超电状态。
-        if (lbtn_edge && remote.switch_state == chassis_def::kChassisSwitch)
-        {
-            const bool next = !supercap::enabled();
-            supercap::setEnable(next);
-            log_inf("[cap] supercap %s (left button, DATA[2]=%u W)",
-                    next ? "ENABLED" : "DISABLED",
-                    static_cast<unsigned>(supercap::powerLimit()));
-            // 声音反馈：开=高音 1 声，关=低音 2 声（尊重 sound off 静音）
-            // 注意 BuzzerCmd.tone 是 3 位音调编号（1~7），不是频率。
-            if (chassis_cmd::alarmSound())
-            {
-                (void)cmd::push(BuzzerCmd{.tone = 7, .times = 1, .duration = 60});
-                if (!next)
-                    (void)cmd::push(BuzzerCmd{.tone = 2, .times = 2, .duration = 60});
-            }
-        }
-
-        // 子模式切换
-        if (trig_edge)
-        {
-            int want = s.sub_mode;
-            if      (s.dial_zone == 1) want = 1; // SPIN
-            else if (s.dial_zone == 2) want = 2; // KEYBOARD
-            else                       want = 3; // GIMBAL
-            if (want != s.sub_mode)
-            {
-                s.sub_mode = want;
-                log_inf("[mode] -> %s",
-                        (want == 1) ? "SPIN" : (want == 2) ? "KEYBOARD" : "GIMBAL");
-            }
-        }
-        if (rbtn_edge && s.sub_mode != 0)
-        {
-            s.sub_mode = 0;
-            log_inf("[mode] -> CHASSIS");
-        }
     }
 
     // ---- KEYBOARD 模式 ------------------------------------------------------
-    if (use_remote && s.sub_mode == 2)
+    const bool keyboard = use_remote && s.sub_mode == 2;
+    const bool fast_gear = supercap::fastGear();
+    const auto limits = chassis_def::driveLimits(fast_gear, snapshot.protection_gear);
+    algo::ChassisTwist key_twist{};
+    if (!keyboard && s.keyboard.entered)
+    {
+        s.keyboard = {};
+        s.climb.request.event = island::motion::Event::Stop;
+    }
+    if (keyboard)
     {
         constexpr std::int16_t kMouseDeadband = 30;
-
-        const bool shift_now = (remote.key_mask & (1u << 4)) != 0u;
-        const bool ctrl_now  = (remote.key_mask & (1u << 5)) != 0u;
-        if (shift_now && !s.kb_prev_shift) s.kb_gear = (s.kb_gear == 1) ? 0 : 1;
-        if (ctrl_now  && !s.kb_prev_ctrl)  s.kb_gear = (s.kb_gear == 2) ? 0 : 2;
-        s.kb_prev_shift = shift_now;
-        s.kb_prev_ctrl  = ctrl_now;
-
-        float scale = 1.0f;
-        if (s.kb_gear == 1) scale = 1.5f;
-        else if (s.kb_gear == 2) scale = 0.4f;
+        s.climb.request = s.keyboard.update(remote.key_mask, island::phase(),
+                                            island::control::kSettings.motion.speed_max,
+                                            island::configured() && (island::phase() != island::motion::Phase::Disabled ||
+                                            s.interlock.prepare), s.interlock.spin);
 
         float vx = 0.0f, vy = 0.0f;
         if ((remote.key_mask & (1u << 0)) != 0u) vx += 1.0f;
@@ -449,16 +468,23 @@ bool step(State& s,
         if      (remote.mouse_x >  kMouseDeadband) mouse_yaw =  1.0f;
         else if (remote.mouse_x < -kMouseDeadband) mouse_yaw = -1.0f;
 
-        algo::ChassisTwist twist{
-            .vx_m_s   = vx * chassis_def::kRemoteMaxLinearMps * scale,
-            .vy_m_s   = vy * chassis_def::kRemoteMaxLinearMps * scale,
-            .vw_rad_s = -mouse_yaw * chassis_def::kKeyboardMaxYawRadS,
+        key_twist = {
+            .vx_m_s   = vx * limits.linear,
+            .vy_m_s   = vy * limits.linear,
+            .vw_rad_s = -mouse_yaw * limits.yaw,
         };
 
-        // Use the same motor and power limit path as stick commands.
-        wheel_targets = cornerToWheel(solver.solve(twist));
-        drive_all = true;
-        return false;
+    }
+    snapshot.fast_gear = fast_gear;
+    snapshot.keyboard_mode = keyboard;
+    snapshot.spin_mode = use_remote && (s.sub_mode == 1 || s.keyboard.spin);
+    const bool protect_drive = chassis_safety::ProtectedDrive::active(
+        snapshot.protection_gear, snapshot.spin_mode, use_remote);
+    if (!protect_drive) s.protected_drive = {};
+    if (!snapshot.spin_mode)
+    {
+        g_spin_entered = false;
+        g_spin_omega = g_spin_phase = g_spin_cap_dbg = 0.0f;
     }
 
     // ---- GIMBAL 锁死底盘 ----------------------------------------------------
@@ -466,8 +492,7 @@ bool step(State& s,
     {
         for (auto& wheel : wheels)
             wheel.disable();
-        snapshot.timestamp_ms = now_ms;
-        state::write(snapshot);
+        publishNonDrive(snapshot);
         motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
         return true;
     }
@@ -475,78 +500,91 @@ bool step(State& s,
     // ---- 遥控 S 档 / 其他档位 -----------------------------------------------
     if (use_remote)
     {
-        // SC8 加速档：平移 / 自转都用轮速上限对应的最大速度
-        const bool fast_gear = supercap::fastGear();
-        const float max_linear = fast_gear ? chassis_def::kFastMaxLinearMps
-                                           : chassis_def::kRemoteMaxLinearMps;
-        const float max_yaw = fast_gear ? chassis_def::kFastMaxYawRadS
-                                        : chassis_def::kRemoteMaxYawRadS;
-        algo::ChassisTwist twist{
-            .vx_m_s   =  remote.ry * max_linear,
-            .vy_m_s   = -remote.rx * max_linear,
-            .vw_rad_s = -remote.lx * max_yaw,
+        algo::ChassisTwist twist = keyboard ? key_twist : algo::ChassisTwist{
+            .vx_m_s   =  remote.ry * limits.linear,
+            .vy_m_s   = -remote.rx * limits.linear,
+            .vw_rad_s = -remote.lx * limits.yaw,
         };
+        // Sample driver input before yaw, spin and position compensation.
+        s.translation_demand = {twist.vx_m_s / limits.linear, twist.vy_m_s / limits.linear};
+        if (snapshot.protection_gear)
+            chassis_def::clampProtectedTranslation(twist.vx_m_s, twist.vy_m_s);
 
         // 是否在给指令，必须在 applyYaw 之前判断：用补偿后的 twist 会让航向补偿
         // 一输出 vw≠0 就把位置保持打断、参考点丢失。
         const bool sticks_centred = (twist.vx_m_s == 0.0f) &&
                                     (twist.vy_m_s == 0.0f) &&
                                     (twist.vw_rad_s == 0.0f);
+        if (protect_drive)
+        {
+            // A cap dropout at speed must not command a stop and restart.
+            if (!s.protected_drive.initialized)
+            {
+                std::array<float, 4> cs{};
+                for (std::size_t i = 0; i < std::size(wheels); ++i)
+                    cs[kCornerOfWheel[i]] = snapshot.speed_rad_s[i];
+                const auto motion = solver.forward(cs);
+                s.protected_drive.seed(motion.vx_m_s, motion.vy_m_s);
+            }
+            s.protected_drive.ramp(twist.vx_m_s, twist.vy_m_s, dt_s);
+        }
 
-        if (s.sub_mode == 1) // SPIN（小陀螺）
+        if (s.sub_mode == 1 || s.keyboard.spin) // SPIN（小陀螺）
         {
             s.pos_hold_active = false;
 
             // shell 改完立即生效（takeSpin 只返回一次）
             if (!g_spin_tuning_init)
             {
-                g_spin_tuning      = chassis_cmd::spin();
+                g_spin_requested   = chassis_cmd::spin();
                 g_spin_tuning_init = true;
             }
             chassis_cmd::SpinTuning new_tuning{};
             if (chassis_cmd::takeSpin(new_tuning))
             {
-                g_spin_tuning = new_tuning;
+                g_spin_requested = new_tuning;
                 g_spin_phase  = 0.0f;   // 改波形从 0 相位重新开始
             }
-            if (!g_spin_entered)
+            const auto tuning = g_spin_requested.effective(snapshot.protection_gear);
+            if (!g_spin_entered || tuning.wave != g_previous_wave)
             {
+                g_previous_wave = tuning.wave;
                 g_spin_phase   = 0.0f;  // 每次进入 SPIN 都从头开始
                 g_spin_entered = true;
             }
 
             // 自转角速度波形
-            float omega = g_spin_tuning.rate_rad_s;
-            bool  has_ripple = (g_spin_tuning.wave != chassis_cmd::SpinWave::constant);
+            float omega = tuning.rate_rad_s;
+            const bool has_ripple = tuning.wave != chassis_cmd::SpinWave::constant;
             float phase_sin = 0.0f;
             if (has_ripple)
             {
                 constexpr float kTwoPi = 6.283185307179586f;
-                if (g_spin_tuning.wave == chassis_cmd::SpinWave::fusion)
+                if (tuning.wave == chassis_cmd::SpinWave::fusion)
                 {
                     // Common phase at 0.1 rad/s keeps all three harmonics continuous at wrap.
                     const float p = g_spin_phase;
                     phase_sin = (8.0f * std::sin(7.0f * p) +
                                  5.0f * std::sin(13.0f * p) +
                                  2.0f * std::sin(21.0f * p)) / 15.0f;
-                    g_spin_phase += 0.1f * g_spin_tuning.fusion_scale *
+                    g_spin_phase += 0.1f * tuning.fusion_scale *
                                     (dt_s > 0.020f ? 0.020f : dt_s);
                 }
                 else
                 {
                     phase_sin = std::sin(g_spin_phase);
-                    g_spin_phase += kTwoPi * g_spin_tuning.freq_hz * dt_s;
+                    g_spin_phase += kTwoPi * tuning.freq_hz * dt_s;
                 }
                 if (g_spin_phase >= kTwoPi) g_spin_phase -= kTwoPi;
-                if (g_spin_tuning.wave == chassis_cmd::SpinWave::sine)
+                if (tuning.wave == chassis_cmd::SpinWave::sine)
                 {
-                    omega = g_spin_tuning.amp_rad_s * phase_sin;   // 摆动，会过零
+                    omega = tuning.amp_rad_s * phase_sin;   // 摆动，会过零
                 }
                 else
                 {
                     // bias：在 [rate, rate+amp] 起伏，下限即 rate
-                    omega = g_spin_tuning.rate_rad_s +
-                            0.5f * g_spin_tuning.amp_rad_s * (1.0f + phase_sin);
+                    omega = tuning.rate_rad_s +
+                            0.5f * tuning.amp_rad_s * (1.0f + phase_sin);
                 }
             }
 
@@ -573,14 +611,14 @@ bool step(State& s,
                 spin_cap = 0.0f;
 
             // 让路顺序：先收窄起伏 → 再降速 → 不低于 kSpinMinRadS
-            if (g_spin_tuning.wave == chassis_cmd::SpinWave::bias ||
-                g_spin_tuning.wave == chassis_cmd::SpinWave::fusion)
+            if (tuning.wave == chassis_cmd::SpinWave::bias ||
+                tuning.wave == chassis_cmd::SpinWave::fusion)
             {
-                float amp_eff = g_spin_tuning.amp_rad_s;
-                const float room = spin_cap - g_spin_tuning.rate_rad_s;
+                float amp_eff = tuning.amp_rad_s;
+                const float room = spin_cap - tuning.rate_rad_s;
                 if (room <= 0.0f)            amp_eff = 0.0f;      // 一点余量都没有：起伏全撤
                 else if (amp_eff > room)     amp_eff = room;      // 余量不够：按余量收窄
-                omega = g_spin_tuning.rate_rad_s +
+                omega = tuning.rate_rad_s +
                         0.5f * amp_eff * (1.0f + phase_sin);
             }
             if (omega > spin_cap)
@@ -591,10 +629,10 @@ bool step(State& s,
                 omega = spin_cap;
 
             const float spin_floor =
-                (g_spin_tuning.rate_rad_s < chassis_def::kSpinMinRadS)
-                    ? g_spin_tuning.rate_rad_s
+                (tuning.rate_rad_s < chassis_def::kSpinMinRadS)
+                    ? tuning.rate_rad_s
                     : chassis_def::kSpinMinRadS;
-            if (g_spin_tuning.wave != chassis_cmd::SpinWave::sine && omega < spin_floor)
+            if (tuning.wave != chassis_cmd::SpinWave::sine && omega < spin_floor)
                 omega = spin_floor;  // 生存底线：宁可让平移被等比缩放
 
             // 只限加速，避免松手瞬间突跳
@@ -609,9 +647,16 @@ bool step(State& s,
 
             twist.vw_rad_s = omega;
         }
-        else
+        else if (!keyboard)
         {
             twist = applyYaw(twist, dt_s, yaw_comp, yaw_enabled, yaw_gains, s);
+        }
+
+        if (keyboard)
+        {
+            wheel_targets = cornerToWheel(solver.solve(twist));
+            drive_all = true;
+            return false;
         }
 
         // 里程计
@@ -775,8 +820,7 @@ bool step(State& s,
             wheels[i].updateControl(dt_s);
             snapshot.target_speed_rad_s[i] = vel;
         }
-        snapshot.timestamp_ms = now_ms;
-        state::write(snapshot);
+        publishNonDrive(snapshot);
         motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
         return true;
     }

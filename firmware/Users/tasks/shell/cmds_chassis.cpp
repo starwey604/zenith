@@ -126,11 +126,12 @@ namespace shell_chassis
         // 小陀螺实时转速 vs 预算上限：打杆时两者会差开（自转给平移让路）
         {
             const auto cs = state::get<ChassisCommandState>();
-            const auto sw = chassis_cmd::spin().wave;
+            const auto drive = state::get<ChassisState>();
+            const auto sw = chassis_cmd::spin().effective(drive.protection_gear).wave;
             log_inf("  spin: omega=%+.2f rad/s  cap=%.2f rad/s  wave=%s",
                     static_cast<double>(cs.spin_omega),
                     static_cast<double>(cs.spin_cap),
-                    (sw == chassis_cmd::SpinWave::constant) ? "const"
+                    drive.fast_gear ? "fast-cap" : (sw == chassis_cmd::SpinWave::constant) ? "const"
                         : (sw == chassis_cmd::SpinWave::sine) ? "sine" : (sw == chassis_cmd::SpinWave::fusion ? "fusion" : "bias"));
         }
 
@@ -289,8 +290,16 @@ namespace shell_chassis
     }
 
     // ---- SC5 慢速外环 -------------------------------------------------------
+    static bool rejectTestConflict()
+    {
+        if (!supercap::forceTestBusy()) return false;
+        log_wrn("[power] rejected: cap_gear_force pending/active; run cap_gear_force off first");
+        return true;
+    }
+
     void cmd_pwr_outer(std::string_view mode)
     {
+        if (rejectTestConflict()) return;
         if (mode == "on")
         {
             power_outer::setEnabled(true);
@@ -316,6 +325,7 @@ namespace shell_chassis
 
     void cmd_pwr_outer_gain(float kp, float ki)
     {
+        if (rejectTestConflict()) return;
         power_outer::setGains(kp, ki);
         log_inf("[outer] gains kp=%.3f ki=%.4f",
                 static_cast<double>(power_outer::kp()),
@@ -334,6 +344,7 @@ namespace shell_chassis
     // SC6：裁判功率上限同步开关 + 状态查询
     void cmd_cap_ref(std::string_view mode)
     {
+        if (rejectTestConflict()) return;
         if (mode == "on")
         {
             chassis_cmd::setRefLimitEnabled(true);
@@ -367,6 +378,7 @@ namespace shell_chassis
     // SC6 压测 (e)：模拟裁判上限跳变。ref_sim <W>，ref_sim 0 关闭
     void cmd_ref_sim(int watts)
     {
+        if (rejectTestConflict()) return;
         if (watts < 0 || watts > 255)
         {
             log_err("[ref_sim] usage: ref_sim <0..255>  (0 = off)");
@@ -665,7 +677,12 @@ namespace shell_chassis
 
     void cmd_spin()
     {
-        const auto t = chassis_cmd::spin();
+        const auto drive = state::get<ChassisState>();
+        const auto requested = chassis_cmd::spin();
+        const auto t = requested.effective(drive.protection_gear);
+        log_inf("spin: configured=%s selected=%s output=%s",
+                spin_util::waveName(requested.wave), spin_util::waveName(t.wave),
+                !drive.spin_mode ? "idle" : drive.fast_gear ? "fast-cap" : spin_util::waveName(t.wave));
 
         // 各波形的最小/最大自转角速度
         float min_w = t.rate_rad_s;
@@ -724,10 +741,11 @@ namespace shell_chassis
                            chassis_def::kWheelRadiusM;
         const float budget = chassis_def::kMaxWheelRadS * chassis_def::kSpinWheelBudgetRatio;
         const float cap_full_stick =
-            (budget - chassis_def::kRemoteMaxLinearMps / chassis_def::kWheelRadiusM) / kArm;
+            (budget - chassis_def::driveLimits(drive.fast_gear, drive.protection_gear).linear /
+                          chassis_def::kWheelRadiusM) / kArm;
         const float needed_full_stick =
             chassis_def::kSpinMinRadS * kArm +
-            chassis_def::kRemoteMaxLinearMps / chassis_def::kWheelRadiusM;
+            chassis_def::driveLimits(drive.fast_gear, drive.protection_gear).linear / chassis_def::kWheelRadiusM;
         const float scale_full_stick =
             (needed_full_stick > budget) ? (budget / needed_full_stick) : 1.0f;
         log_inf("  translate: shrink ripple first, then slow down; floor %.1f rad/s"
@@ -763,7 +781,8 @@ namespace shell_chassis
         auto t = chassis_cmd::spin();
         t.rate_rad_s = rad_s;
         chassis_cmd::setSpin(t);
-        const float peak = spin_util::peakWheelRadS(rad_s + t.amp_rad_s);
+        const float peak = spin_util::peakWheelRadS(rad_s +
+            t.effective(state::get<ChassisState>().protection_gear).amp_rad_s);
         log_inf("[spin_rate] floor %.2f rad/s, peak wheel %.1f rad/s (%u%%)%s",
                 static_cast<double>(rad_s),
                 static_cast<double>(peak),
@@ -779,7 +798,7 @@ namespace shell_chassis
             return;
         }
         auto t = chassis_cmd::spin();
-        t.amp_rad_s = amp;
+        t.fusion_amp_rad_s = amp;
         t.fusion_scale = scale;
         chassis_cmd::setSpin(t);
         log_inf("[spin_fusion] amp=%.2f rad/s scale=%.2fx",
@@ -839,6 +858,7 @@ namespace shell_chassis
 
     void cmd_cap_set(int en, int limit_w)
     {
+        if (en != 0 && rejectTestConflict()) return;
         if (en != 0 && en != 1)
         {
             log_err("[cap_set] use: cap_set <en 0|1> <limit_w>");
@@ -856,6 +876,7 @@ namespace shell_chassis
 
     void cmd_cap_power(float watts)
     {
+        if (rejectTestConflict()) return;
         // P_target 手动值。与 DATA[2] 完全分离。
         // 注意：现在默认是自动模式（P_target = DATA[2] + 加速量），
         // 发这条命令会自动切到手动模式；要回自动模式用 cap_auto on。
@@ -874,6 +895,7 @@ namespace shell_chassis
     // 自动模式：P_target = DATA[2] + 加速量（受能量门限约束）
     void cmd_cap_auto(std::string_view arg)
     {
+        if (rejectTestConflict()) return;
         if (arg == "on")
         {
             supercap::setAuto(true);
@@ -900,14 +922,10 @@ namespace shell_chassis
         if (arg == "on" || arg == "off")
         {
             const bool fast = (arg == "on");
-            supercap::applyGearPreset(fast);
-            log_inf("[cap_gear] gear=%s  mode=%s  boost=%.0f W  effective=%.0f W  P_target=%.0f W  outer=%s",
-                    fast ? "FAST" : "NORMAL",
-                    supercap::autoEnabled() ? "auto" : "MANUAL",
-                    static_cast<double>(supercap::boostW()),
-                    static_cast<double>(supercap::effectiveBoostW()),
-                    static_cast<double>(supercap::effectivePTarget()),
-                    power_outer::enabled() ? "ON" : "OFF");
+            if (supercap::requestGear(fast))
+                log_inf("[cap_gear] requested %s; verify with cap_pwr_stat", fast ? "FAST" : "NORMAL");
+            else
+                log_wrn("[cap_gear] shift rejected: check drive, power protection or pending request");
         }
         else
         {
@@ -915,9 +933,28 @@ namespace shell_chassis
         }
     }
 
+    void cmd_cap_gear_force(std::string_view arg)
+    {
+        if (arg == "on" || arg == "off")
+        {
+            const bool on = (arg == "on");
+            if (supercap::setForceFastGear(on))
+                log_wrn("[cap_gear_force] requested %s; check cap_pwr_stat",
+                        on ? "FAST TEST (NO WHEEL POWER LIMIT)" : "NORMAL");
+            else
+                log_wrn("[cap_gear_force] rejected: stopped=%d enabled=%d; check drive, referee and cap_diag",
+                        supercap::driveStopped(), supercap::enabled());
+        }
+        else
+        {
+            log_err("[cap_gear_force] usage: cap_gear_force on | off");
+        }
+    }
+
     // 加速量（W）
     void cmd_cap_boost(float watts)
     {
+        if (rejectTestConflict()) return;
         if (watts < 0.0f || watts > 300.0f)
         {
             log_err("[cap_boost] range: 0..300 W  (typical 20..60 W)");
@@ -956,17 +993,20 @@ namespace shell_chassis
     {
         const auto pls = state::get<PowerLimitState>();
         const auto age = static_cast<std::uint32_t>(HAL_GetTick()) - pls.timestamp_ms;
-        log_inf("[cap_power] P_target=%.1f W  initial=%.1f W  limited=%.1f W  "
+        log_inf("[cap_power] wheel_limit=%s %s=%.1f W  initial=%.1f W  limited=%.1f W  "
                 "scale=%.3f  limited=%s  age=%lu ms",
+                pls.stopped ? "STOPPED" : (pls.test_unlimited ? "BYPASS(TEST)" : "NORMAL"),
+                pls.test_unlimited ? "reference_only" : "P_target",
                 static_cast<double>(pls.p_target_w),
                 static_cast<double>(pls.p_pred_initial_w),
                 static_cast<double>(pls.p_pred_limited_w),
                 static_cast<double>(pls.scale_factor),
                 pls.was_limited ? "YES" : "no",
                 static_cast<unsigned long>(age));
-        log_inf("  mode=%s  gear=%s  ref(DATA[2])=%.0f W  boost_eff=%.0f W  energy=%.0f%%",
-                supercap::autoEnabled() ? "auto" : "MANUAL",
-                supercap::fastGear() ? "FAST" : "NORMAL",
+        log_inf("  mode=%s  gear=%s  force=%s  ref(DATA[2])=%.0f W  boost_eff=%.0f W  energy=%.0f%%",
+                pls.auto_mode ? "auto" : "MANUAL",
+                pls.protection_gear ? "PROTECT" : (pls.fast_gear ? "FAST" : "NORMAL"),
+                pls.test_unlimited ? "ON" : "OFF",
                 static_cast<double>(pls.p_ref_w),
                 static_cast<double>(pls.boost_eff_w),
                 static_cast<double>(pls.energy_pct));
