@@ -60,8 +60,8 @@ namespace supercap
     void setBoostW(float watts);
     [[nodiscard]] float boostW();
 
-    // Only the chassis task applies presets. Shell posts a request for the next poll.
-    // Chassis task only. A safety stop cancels pending shifts until rearmed.
+    // 仅由底盘任务应用预设，Shell 提交的请求留到下一次轮询处理。
+    // 仅供底盘任务调用。安全停机时取消待处理的换档请求，重新解锁后才允许换档。
     void setDriveStopped(bool stopped);
     [[nodiscard]] bool driveStopped();
     void applyGearPreset(bool fast);
@@ -69,12 +69,12 @@ namespace supercap
     [[nodiscard]] bool gearProtected();
     [[nodiscard]] bool fastGear();
 
-    // Test only. Skip wheel power scaling and the safety protection target
-    // until cancelled or disarmed.
+    // 仅供测试。跳过车轮功率缩放和安全保护目标限制，
+    // 直到取消测试或撤销使能。
     [[nodiscard]] bool setForceFastGear(bool on);
     [[nodiscard]] bool forceFastGear();
     [[nodiscard]] bool forceTestBusy();
-    // Chassis task only. Preserve ordinary gear choices when no test is active.
+    // 仅供底盘任务调用。未进行测试时保留正常的档位选择。
     void cancelForceTest();
 
     /// 本周期实际生效的加速量（已按能量门限折算，可能为 0）。

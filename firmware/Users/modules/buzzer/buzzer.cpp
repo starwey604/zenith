@@ -10,7 +10,8 @@ Buzzer::Buzzer(TIM_HandleTypeDef* tim_handle, const uint32_t tim_channel)
       m_current_tone(0)
 {
     assert(tim_handle != nullptr);
-    // Start PWM on the configured channel
+    // 先清除定时器预设的非零脉宽，避免静音启动时持续发声。
+    stop();
     HAL_TIM_PWM_Start(m_handle, m_tim_channel);
     if (m_handle->Instance == TIM12 || m_handle->Instance == TIM13 || m_handle->Instance == TIM14)
     {
@@ -43,7 +44,7 @@ void Buzzer::startMusicHz(uint32_t hz, uint32_t duration_ms)
     m_current_tone = 0;
     m_remaining_time = duration_ms;
     m_is_running = true;
-    // TIM12 on this board runs at HCLK (APB1 divider 2). Keep legacy alarm tuning.
+    // 本板 APB1 二分频，TIM12 时钟等于 HCLK。保持原有报警音调。
     setPwmFrequency(hz, HAL_RCC_GetHCLKFreq());
 }
 
@@ -53,7 +54,7 @@ void Buzzer::stop()
     m_is_running = false;
     m_current_tone = 0;
 
-    // Set PWM duty cycle to 0 (stop sound)
+    // 将 PWM 占空比设为 0，停止发声
     __HAL_TIM_SET_COMPARE(m_handle, m_tim_channel, 0);
 }
 
@@ -90,12 +91,12 @@ void Buzzer::update(uint32_t elapsed_ms)
 
 void Buzzer::setPwmFrequency(const uint32_t frequency, const uint32_t clock_hz) const
 {
-    // Calculate prescaler and period for desired frequency
-    // PWM Frequency = tim_clock / ((Prescaler + 1) * (Period + 1))
+    // 根据目标频率计算预分频值和周期值
+    // PWM 频率 = 定时器时钟频率 / ((预分频值 + 1) × (周期值 + 1))
     uint32_t prescaler = 0;
     uint32_t period = clock_hz / frequency;
 
-    // Adjust prescaler if period is too large
+    // 周期值过大时调整预分频值
     while (period > 65535 && prescaler < 65535)
     {
         prescaler++;
@@ -112,15 +113,15 @@ void Buzzer::setPwmFrequency(const uint32_t frequency, const uint32_t clock_hz) 
         period = 1;
     }
 
-    // Update timer configuration
+    // 更新定时器配置
     m_handle->Init.Prescaler = prescaler;
     m_handle->Init.Period = period - 1;
     HAL_TIM_PWM_Init(m_handle);
 
-    // Set duty cycle to 50%
+    // 将占空比设为 50%
     const uint32_t pulse = period / 2;
     __HAL_TIM_SET_COMPARE(m_handle, m_tim_channel, pulse);
 
-    // Restart PWM
+    // 重新启动 PWM
     HAL_TIM_PWM_Start(m_handle, m_tim_channel);
 }

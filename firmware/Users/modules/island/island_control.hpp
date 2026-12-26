@@ -10,10 +10,10 @@ namespace island::control
 
     struct Axis
     {
-        // Motor radians per mechanism radian, motor zero, motor-side limits and gains.
+        // 机构每转过 1 rad 对应的电机转角（rad）、电机零点、电机侧限位和增益。
         float ratio{}, zero{}, speed_limit{}, torque_limit{};
         float kp_max{}, kd_max{}, kp{}, kd{}, feedforward{};
-        float soft_min{}, soft_max{}; // Mechanism radians, legs only.
+        float soft_min{}, soft_max{}; // 机构端转角（rad），仅用于支腿。
     };
 
     struct Settings
@@ -23,7 +23,7 @@ namespace island::control
         unsigned freshness_ms{};
     };
 
-    // One call per chassis tick. No command is retained across calls.
+    // 每个底盘周期调用一次，不保留上次调用的指令。
     struct Request
     {
         Event event{};

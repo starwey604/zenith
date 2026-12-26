@@ -1,8 +1,8 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
-// Weak fallbacks for optional task entry points.
-// When the real implementation is compiled in, the strong symbol wins.
+// 为可选任务入口提供弱符号作为默认实现。
+// 编译时若包含实际实现，则优先使用对应的强符号。
 
 extern "C" __attribute__((weak)) void StartVofaTask(void* argument)
 {
@@ -12,7 +12,7 @@ extern "C" __attribute__((weak)) void StartVofaTask(void* argument)
 }
 
 // VOFA 数据流开关的兜底：编译时没打开 ZENITH_ENABLE_VOFA 时，shell 的
-// `vofa imu|power|off` 仍然能链接通过，只是永远拿不到数据。
+// `vofa on|power|off` 仍可正常链接，但没有实际数据输出。
 extern "C" __attribute__((weak)) void VofaSetMode(int)
 {
 }

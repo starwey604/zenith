@@ -4,13 +4,13 @@
 
 namespace island
 {
-    // Only the chassis task owns this state. Button inputs are rising edges.
+    // 此状态由底盘任务独占，按键输入采用上升沿。
     struct RemoteMode
     {
         bool selected{};
         control::Request request{};
 
-        // Return true when the normal dial/trigger mode selector must be suppressed.
+        // 需要屏蔽常规拨轮和扳机模式选择时返回 true。
         bool update(bool drive, bool normal, bool left, bool right, bool trigger,
                     float ly, motion::Phase phase, float speed_max, bool available = true)
         {
@@ -39,7 +39,7 @@ namespace island
             }
             else if (phase == Phase::Fault || phase == Phase::Disabled)
             {
-                // Never start from a held stick after a missed prepare or a fault.
+                // 准备条件未满足或发生故障后，不能因摇杆仍有偏移而直接启动。
                 return true;
             }
             else if (phase == Phase::Ready)

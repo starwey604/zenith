@@ -2,6 +2,7 @@
 // 状态机和故障逻辑已分别移入 chassis_remote.cpp / chassis_fault.cpp。
 
 #include "chassis_task.hpp"
+#include "buzzer_task.hpp"
 #include "ChassisPowerLimiter.hpp"
 #include "chassis_cmd.hpp"
 #include "chassis_def.hpp"
@@ -19,6 +20,7 @@
 #include "logging.h"
 #include "power_outer.hpp"
 #include "referee.hpp"
+#include "roll.hpp"
 #include "state.hpp"
 #include "supercap.hpp"
 #include "ui_dashboard.hpp"
@@ -78,7 +80,7 @@ extern "C" void StartChassisTask(void*)
     DWT->CTRL  |= DWT_CTRL_CYCCNTENA_Msk;
 
     // CAN2 上有三类设备，全部注册完才 initBus（滤波器范围在那时固化）：
-    // Register mandatory channels before optional island feedback.
+    // 先注册必需的通信通道，再注册可选的登岛反馈。
     if (!supercap::init())
         log_err("[chassis] supercap init failed (0x100 not registered)");
     if (!island::init())
@@ -90,11 +92,14 @@ extern "C" void StartChassisTask(void*)
         osThreadExit();
     }
 
+    if (!roll::init())
+        log_err("[roll] FDCAN3 unavailable, friction wheels disabled");
+
     // 裁判系统走 USART1（PM02 的 User 口），与 CAN 无关，单独初始化
     if (!referee::init())
         log_err("[chassis] referee init failed (USART1)");
 
-    // The low-priority dashboard reads snapshots and owns UI transmission.
+    // 低优先级仪表盘任务读取状态快照，并独占 UI 发送。
     ui_dashboard::init();
     (void)ui_dashboard::startTask();
 
@@ -138,10 +143,12 @@ extern "C" void StartChassisTask(void*)
         const float         dt_s   = measureDt();
         const std::uint32_t now_ms = osKernelGetTickCount();
 
-        // Put zero commands on the bus before polling or formatting any logs.
+        // 先向总线发送零输出指令，再执行轮询或格式化日志。
         const bool stopped = chassis_cmd::isEmergencyStopped();
         if (stopped)
         {
+            buzzer_task::setBootReady(false);
+            roll::tick({}, dt_s, true);
             for (auto& wheel : wheels) wheel.disable();
             DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
             chassis_remote::disarm(remote_state, yaw_comp);
@@ -149,6 +156,7 @@ extern "C" void StartChassisTask(void*)
             island::stopAll();
             island::poll(dt_s);
         }
+
 
         // 裁判系统：每 5 帧（100 Hz）收一次就够，0x0201/0x0202 本身是 10 Hz
         static std::uint8_t s_referee_div = 0;
@@ -196,7 +204,7 @@ extern "C" void StartChassisTask(void*)
             }
         }
 
-        // Apply a newly received referee limit before queuing the next 0x001.
+        // 将下一帧 0x001 放入发送队列前，先应用刚收到的裁判功率上限。
         const bool drive_ready = drove_remote && remote_state.gate.stage == chassis_remote::DriveGate::Stage::ready &&
                                  !chassis_cmd::benchOverride() && !stopped;
         supercap::poll(now_ms, drive_ready);
@@ -207,7 +215,7 @@ extern "C" void StartChassisTask(void*)
         }
         drove_remote = false;
         static float p_target_slew_w = 60.0f;
-        // Clear any old fast budget even when disarmed or waiting for a fresh remote.
+        // 即使驱动已禁用或正在等待新的遥控帧，也要清除此前的加速档功率预算。
         if (supercap::gearProtected() || supercap::driveStopped())
             p_target_slew_w = std::min(p_target_slew_w, supercap::powerDecision().target_w);
 
@@ -351,10 +359,13 @@ extern "C" void StartChassisTask(void*)
         estop_logged = false;
 
         // ---- 故障监控 -------------------------------------------------------
-        if (chassis_fault::step(fault_monitor, wheels, snapshot, now_ms))
+        const bool blocked = chassis_fault::step(fault_monitor, wheels, snapshot, now_ms);
+        buzzer_task::setBootReady(!blocked && snapshot.online_mask == 0x0f);
+        if (blocked)
         {
+            roll::tick({}, dt_s, true);
             DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
-            // A quiet cold start has no prior drive session to disarm.
+            // 冷启动时静默等待首次反馈，尚无需要解除的驱动状态。
             if (fault_monitor.active)
             {
                 chassis_remote::disarm(remote_state, yaw_comp);
@@ -452,8 +463,8 @@ extern "C" void StartChassisTask(void*)
         // 功率观测量：每周期都发布，否则没推杆时 cap_pwr_stat 会读到全零
         // （state 默认值），并显示成 "P_target=0 / age=开机时长" 的假数据。
         PowerLimitState pls{};
-        // Slew the local target so switching the boost gear cannot create a
-        // one-cycle jump in the current limiter or in the speed-loop demand.
+        // 限制本地功率目标的变化速率，避免切换加速档时，
+        // 限流值或速度环需求在一个控制周期内突变。
         const auto decision = supercap::powerDecision();
         const float requested_p_target = decision.target_w;
         constexpr float kTargetSlewWPerS = 300.0f;
@@ -463,7 +474,7 @@ extern "C" void StartChassisTask(void*)
         const bool test_unlimited = drive_all && !decision.protected_limit &&
                                     supercap::forceFastGear() && supercap::fastGear() &&
                                     supercap::enabled() && !supercap::driveStopped();
-        // Never reuse the test preset's high budget after leaving the test.
+        // 退出测试后，禁止继续使用测试预设的高功率预算。
         if (previous_test && !test_unlimited)
             p_target_slew_w = std::min(p_target_slew_w, requested_p_target);
         previous_test = test_unlimited;

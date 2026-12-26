@@ -14,7 +14,7 @@ constexpr std::uint32_t kTxTimeoutMs = 30;
 constexpr std::size_t kMaxPayload = 51;
 constexpr std::size_t kHeader = RPL::FRAME_HEADER_SIZE;
 
-// MPU region 4 is non-cacheable. DMA1 cannot read the default DTCM .bss.
+// MPU 第 4 区不可缓存。DMA1 无法读取默认位于 DTCM 的 .bss 段。
 alignas(32) std::uint8_t frame[64] __attribute__((section(".RAM_D2")));
 static_assert(kHeader + kMaxPayload + RPL::FRAME_TAIL_SIZE <= sizeof(frame));
 
@@ -27,7 +27,7 @@ std::uint32_t started{};
 std::uint8_t sequence{};
 bool rate_limited{};
 
-// Serialize task callers without waiting. IRQs only publish completion.
+// 以非阻塞方式串行处理各任务的请求，中断只发布完成状态。
 struct TxGuard {
     bool acquired = !owner.test_and_set(std::memory_order_acquire);
     ~TxGuard() { if (acquired) owner.clear(std::memory_order_release); }
@@ -54,7 +54,7 @@ void serviceTx() {
         started = HAL_GetTick();
         auto* dma = huart1.hdmatx;
         if (!dma) return;
-        // Re-pend a missed TX IRQ. Only HAL may release the DMA stream.
+        // 将遗漏的发送中断重新置为挂起。只有 HAL 可以释放 DMA 数据流。
         if (dma->State == HAL_DMA_STATE_ABORT && dma->Instance == DMA1_Stream4) {
             HAL_NVIC_SetPendingIRQ(DMA1_Stream4_IRQn);
         } else if (dma->State == HAL_DMA_STATE_READY) {
@@ -70,7 +70,7 @@ void serviceTx() {
     started = HAL_GetTick();
     aborted.fetch_add(1, std::memory_order_relaxed);
     last_rc.store(HAL_TIMEOUT, std::memory_order_relaxed);
-    // Abort TX only. The RX stream must keep running during recovery.
+    // 只中止发送，恢复过程中接收数据流必须持续运行。
     if (HAL_UART_AbortTransmit_IT(&huart1) != HAL_OK)
         phase.store(Phase::sending, std::memory_order_release);
 }
@@ -100,7 +100,7 @@ bool sendFrame(const std::uint8_t* payload, std::uint16_t length) {
     std::memcpy(frame + kHeader, payload, length);
     frame[9] = frame[11] = ref.robot_id;
     frame[10] = 0;
-    frame[12] = 1;  // Client ID = robot ID + 0x0100.
+    frame[12] = 1;  // 客户端 ID = 机器人 ID + 0x0100。
     const auto body = kHeader + length;
     const auto crc = RPL::ProtocolCRC16::calc(frame, body);
     frame[body] = static_cast<std::uint8_t>(crc);
@@ -165,4 +165,4 @@ bool deleteLayer(const std::uint8_t layer) {
     std::uint8_t payload[8] = {0x00, 0x01, 0, 0, 0, 0, 1, layer};
     return sendFrame(payload, sizeof(payload));
 }
-} // namespace referee_ui
+} // 命名空间 referee_ui

@@ -26,6 +26,22 @@ int main()
     player.tick(out,0,Request::None,false);
     CHECK(!player.active && !out.starts);
     Automatic automatic{};
+    // 慢上电、四轮未就绪和队列占用均不能提前消耗开机请求。
+    for (int i = 0; i < 600; ++i)
+        CHECK(automatic.select(Request::None,false,true,Request::None,false) == Request::None);
+    CHECK(automatic.select(Request::None,false,true,Request::None,true) == Request::Boot);
+    CHECK(automatic.select(Request::None,false,true,Request::None,false) == Request::None);
+    CHECK(automatic.select(Request::None,false,true,Request::None,true) == Request::None);
+    automatic = {};
+    CHECK(automatic.select(Request::Stop,false,true,Request::None,false) == Request::Stop);
+    CHECK(automatic.select(Request::None,false,true,Request::None,true) == Request::None);
+    automatic = {};
+    CHECK(automatic.select(Request::None,true,true,Request::None,false) == Request::Loss);
+    CHECK(automatic.select(Request::None,false,true,Request::Loss,true) == Request::Stop);
+    automatic = {};
+    CHECK(automatic.select(Request::None,false,false,Request::None,false) == Request::None);
+    CHECK(automatic.select(Request::None,false,true,Request::None,true) == Request::None);
+    automatic = {};
     auto step = [&](unsigned t, bool lost=false, bool sound=true, bool alarm=false, Request manual=Request::None) {
         player.tick(out,t,automatic.select(manual,lost,sound,player.current),alarm);
     };

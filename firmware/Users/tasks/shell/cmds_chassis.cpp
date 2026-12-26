@@ -81,8 +81,8 @@ namespace shell_chassis
                             static_cast<double>(want[2]), static_cast<double>(want[3]));
                 }
             }
-        } // namespace selftest
-    } // anonymous namespace
+        } // 命名空间 selftest
+    } // 匿名命名空间
 
     void cmd_chassis()
     {
@@ -673,7 +673,7 @@ namespace shell_chassis
                             chassis_def::kWheelRadiusM;
             return k * omega;
         }
-    } // namespace spin_util
+    } // 命名空间 spin_util
 
     void cmd_spin()
     {
@@ -1072,4 +1072,4 @@ namespace shell_chassis
         island::printStatus();
     }
 
-} // namespace shell_chassis
+} // 命名空间 shell_chassis

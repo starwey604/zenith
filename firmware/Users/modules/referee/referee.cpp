@@ -19,12 +19,12 @@ namespace referee
 {
     namespace
     {
-        // Non-cacheable DMA RAM, configured in MPU_Config().
+        // DMA 使用的不可缓存内存区域，在 MPU_Config() 中配置。
         constexpr std::uint16_t kRxSize = 256;
         alignas(32) std::uint8_t g_rx[kRxSize] __attribute__((section(".RAM_D2")));
 
         // 单生产者（USART1 空闲中断）/ 单消费者（poll）环形缓冲。
-        // The two RX interrupts have the same priority and share one cursor.
+        // 两个接收中断具有相同优先级，共用一个读写位置。
         constexpr std::uint16_t kRingSize = 512;
         alignas(32) std::uint8_t g_ring[kRingSize] __attribute__((section(".RAM_D2")));
         std::atomic<std::uint16_t> g_head{0};   // 中断写
@@ -37,8 +37,8 @@ namespace referee
         std::atomic<std::uint16_t> g_cursor{0};
         std::atomic<bool>          g_started{false};
 
-        // One 10 ms poll receives at most 116 new bytes at 115200 baud.
-        // Bound the work even under continuous input or corrupt headers.
+        // 波特率为 115200 时，每个 10 ms 轮询周期最多接收 116 个新字节。
+        // 限制单次处理量，避免持续输入或损坏的帧头占用过多时间。
         constexpr std::size_t kPollBudget = 256;
         constexpr std::size_t kMaxFrame = 128;
         constexpr std::size_t kOverhead = RPL::FRAME_HEADER_SIZE + RPL::FRAME_TAIL_SIZE;
@@ -47,7 +47,7 @@ namespace referee
         static_assert(kMaxFrame <= kPollBudget && kMaxFrame < kRingSize);
         static_assert(sizeof(RobotStatus) == 13 && sizeof(PowerHeatData) == 14);
 
-        // Latest valid frames.
+        // 最近收到的有效帧。
         std::atomic<std::uint32_t> g_rs_frames{0};
         std::atomic<std::uint32_t> g_ph_frames{0};
         std::atomic<std::uint32_t> g_rs_last_ms{0};
@@ -93,7 +93,7 @@ namespace referee
                 huart1.hdmarx->State != HAL_DMA_STATE_READY)
                 return false;
 
-            // Drop any partial frame across a DMA restart.
+            // DMA 重启时丢弃未接收完整的帧。
             g_tail.store(g_head.load(std::memory_order_acquire), std::memory_order_release);
             g_cursor.store(0, std::memory_order_relaxed);
             return HAL_UARTEx_ReceiveToIdle_DMA(&huart1, g_rx, kRxSize) == HAL_OK;
@@ -111,7 +111,7 @@ namespace referee
             if (cmd == RPL::Meta::PacketTraits<RobotStatus>::cmd &&
                 (length == sizeof(RobotStatus) || length == kStatus2027))
             {
-                // The 2027 status adds four bytes before the final output flags.
+                // 2027 版状态帧在末尾的输出标志之前新增了 4 个字节。
                 g_snap.legacy_status = length == sizeof(RobotStatus);
                 if (!g_snap.legacy_status)
                     g_snap.legacy_telemetry = false;
@@ -127,7 +127,7 @@ namespace referee
             else if (cmd == RPL::Meta::PacketTraits<PowerHeatData>::cmd &&
                      length == sizeof(PowerHeatData))
             {
-                // Keep legacy telemetry for older senders. The 2027 prefix is reserved.
+                // 保留对旧版发送端遥测字段的兼容，2027 版对应的前缀字段为保留区。
                 g_snap.legacy_telemetry = g_snap.legacy_status &&
                     HAL_GetTick() - g_rs_last_ms.load(std::memory_order_relaxed) < kFreshMs;
                 if (g_snap.legacy_telemetry)
@@ -144,12 +144,12 @@ namespace referee
 
         void parsePending()
         {
-            // Parse a bounded snapshot of the SPSC ring. Incomplete frames stay
-            // in the ring. No second bip-buffer or allocating error path.
+            // 每次只解析单生产者、单消费者环形缓冲区中有界的快照。
+            // 不完整的帧留在原处，无需第二个双区缓冲，也不在错误处理时分配内存。
             static std::uint8_t frame[kMaxFrame];
             auto tail = g_tail.load(std::memory_order_relaxed);
             const auto head = g_head.load(std::memory_order_acquire);
-            // Never splice bytes from opposite sides of a known overrun.
+            // 检测到缓冲区溢出后，禁止拼接溢出前后的字节。
             static std::uint32_t last_overflow{};
             const auto overflow = g_ring_overflow.load(std::memory_order_acquire);
             if (last_overflow != overflow)
@@ -192,7 +192,7 @@ namespace referee
             }
             g_tail.store(tail, std::memory_order_release);
         }
-    } // namespace
+    } // 匿名命名空间
 
     bool init()
     {
@@ -206,8 +206,8 @@ namespace referee
     void onBurst(std::uint16_t size)
     {
         if (!huart1.hdmarx || size > kRxSize) return;
-        // HT, TC and IDLE may overlap or arrive out of order. Use the live
-        // DMA position, not the event's potentially stale absolute offset.
+        // 半传输、传输完成和空闲中断可能重叠或乱序到达。
+        // 应读取 DMA 的当前位置，事件中记录的绝对偏移可能已经过期。
         const auto remaining = __HAL_DMA_GET_COUNTER(huart1.hdmarx);
         if (remaining > kRxSize) return;
         const auto end = static_cast<std::uint16_t>((kRxSize - remaining) % kRxSize);
@@ -227,7 +227,7 @@ namespace referee
     void poll()
     {
         if (!g_started.load(std::memory_order_relaxed)) return;
-        // Circular DMA remains armed across IDLE/HT/TC. Only rearm after a stop.
+        // 循环 DMA 在 IDLE、HT、TC 事件后继续运行，仅在停止后重新启动。
         if (huart1.RxState == HAL_UART_STATE_READY && huart1.hdmarx)
         {
             if (huart1.hdmarx->State == HAL_DMA_STATE_BUSY &&
@@ -238,7 +238,7 @@ namespace referee
         }
         parsePending();
 
-        // Refresh ages even if no frame arrived this cycle.
+        // 即使本周期未收到新帧，也要更新距上次接收的时间。
         const std::uint32_t now = HAL_GetTick();
         const std::uint32_t rs_last = g_rs_last_ms.load(std::memory_order_relaxed);
         const std::uint32_t ph_last = g_ph_last_ms.load(std::memory_order_relaxed);
@@ -270,7 +270,7 @@ namespace referee
         st.power_heat_age_ms     = st.power_heat_frames ? (now - ph_last) : 0U;
         state::write(st);
     }
-} // namespace referee
+} // 命名空间 referee
 
 // USART1 的 DMA 空闲事件回调（HAL 里是 weak，这里覆盖）
 extern "C" void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef* huart, std::uint16_t Size)

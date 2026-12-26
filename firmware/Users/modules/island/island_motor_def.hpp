@@ -11,30 +11,30 @@ namespace island_def
     enum class Model { DM4310, DM_J6248P_2EC };
     enum class Feedback { Unknown, Periodic, Reply };
     constexpr std::uint32_t kBusBitrate = 1'000'000;
-    constexpr std::uint32_t kPlannedCommandHz = 250; // P2 only. No TX in P1.
-    constexpr std::uint32_t kOfflineTimeoutMs = 150; // RX diagnostics only.
+    constexpr std::uint32_t kPlannedCommandHz = 250; // 仅用于 P2 阶段。P1 阶段禁止发送。
+    constexpr std::uint32_t kOfflineTimeoutMs = 150; // 仅用于接收诊断。
     constexpr std::size_t kCount = 4;
 
     struct Config
     {
         Model model;
         std::uint16_t can_id;
-        std::optional<std::uint16_t> master_id{}; // Zero is distinct from unset.
+        std::optional<std::uint16_t> master_id{}; // 数值为零和未设置含义不同。
         motor::DmMode mode{motor::DmMode::Unknown};
         std::uint32_t bitrate{};
         Feedback feedback{Feedback::Unknown};
         std::optional<std::uint32_t> watchdog_ms{};
-        float p_max{}, v_max{}, t_max{}; // Confirmed symmetric ranges in rad, rad/s, Nm.
-        bool classic_status_verified{}; // Verify layout and temperature units per firmware.
+        float p_max{}, v_max{}, t_max{}; // 已确认的对称范围，单位依次为 rad、rad/s 和 N·m。
+        bool classic_status_verified{}; // 按各电机的固件版本核对帧布局和温度单位。
         const char* firmware_version{};
-        std::optional<std::int8_t> direction{}; // Mechanical sign after calibration. P1 reports motor coordinates.
-        // Optional local warnings, independent of drive-reported thermal faults.
+        std::optional<std::int8_t> direction{}; // 标定后的机构方向符号。P1 阶段上报电机坐标。
+        // 可选的本地预警，与驱动器上报的过温故障相互独立。
         std::optional<std::uint8_t> mos_limit_c{};
         std::optional<std::uint8_t> rotor_limit_c{};
     };
 
-    // Index order: right track, left track, left leg, right leg.
-    // Fill only from independent readback. Never infer a master ID or torque range.
+    // 索引依次对应右履带、左履带、左支腿、右支腿。
+    // 仅填写逐台回读的结果，禁止推测主机 ID 或扭矩范围。
     using Configs = std::array<Config, kCount>;
     inline constexpr Configs kMotors{{
         {Model::DM4310, 0x05},
@@ -68,7 +68,7 @@ namespace island_def
 
     inline bool validRange(float max, int bits)
     {
-        // Check the largest intermediate in dmFromRaw. Zero means pending.
+        // 检查 dmFromRaw 中最大的中间值。零表示待确认。
         return max >= 0 && std::isfinite((max + max) * ((1 << bits) - 1));
     }
 
@@ -81,7 +81,7 @@ namespace island_def
             (c.master_id && reserved(*c.master_id)))
             return Result::Conflict;
 
-        // Also reserve base IDs for management commands, regardless of control mode.
+        // 无论采用哪种控制模式，都须为管理命令预留基础 ID。
         for (const auto& other : motors)
         {
             if (c.master_id && (*c.master_id == other.can_id ||

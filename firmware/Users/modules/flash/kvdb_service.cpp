@@ -23,7 +23,7 @@ extern "C" void kvdb_unlock(fdb_db_t)
     }
 }
 
-} // namespace
+} // 匿名命名空间
 
 extern "C" fdb_err_t kvdb_service_init(void)
 {

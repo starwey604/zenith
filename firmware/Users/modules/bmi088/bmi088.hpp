@@ -41,6 +41,6 @@ const ImuData& data();
 // 会阻塞约 10~20 ms，只能在车确实静止时调用（ins 任务负责判断）。
 void calibrate_offset();
 
-} // namespace bmi088
+} // 命名空间 bmi088
 
 #endif //INC_4PI_BMI088_HPP

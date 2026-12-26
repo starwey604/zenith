@@ -234,9 +234,9 @@ float DjiM3508Motor::computeCurrentA(float dt_s, bool freeze_integral) {
     if (!isEnabled() || !(dt_s > 0.0f) || !std::isfinite(dt_s))
         return 0.0f;
     const auto fb = feedback();
-    // Freeze the integral accumulator while the previous cycle was power
-    // limited. The PID implementation has no conditional-integrator API, so
-    // temporarily removing Ki preserves P/D state without allowing windup.
+    // 上一周期触发功率限制时，冻结积分累加值。
+    // 当前 PID 实现没有条件积分接口，因此临时将 Ki 置零，
+    // 保留比例项和微分项的状态，同时防止积分饱和。
     const float ki = m_velocity_pid.Ki;
     if (freeze_integral) m_velocity_pid.Ki = 0.0f;
     const float output =

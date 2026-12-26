@@ -4,57 +4,57 @@
 #include <cmath>
 
 
-// All chassis parameters that are worth touching by hand live here.
+// 需要手动调整的底盘参数集中在这里。
 //
-// Everything is constexpr, so changing a value and rebuilding is enough: no
-// shell command, no flash write. Values can also be overridden at runtime from
-// WindShell (speed_pid / current_pid / speed_limits / cascade /
-// drive / selftest), which is handy for tuning; this header holds the defaults.
+// 默认参数均为 constexpr，修改后重新编译即可，
+// 无需通过 Shell 配置或另写入闪存。调试时也可通过 WindShell
+// 临时覆盖部分参数，相关命令包括 speed_pid、current_pid、
+// speed_limits、cascade、drive 和 selftest。本文件保留默认值。
 namespace chassis_def
 {
-    // ---------------------------------------------------------------- geometry
-    // Wheel radius in metres (half of the measured outer diameter).
-    // A 76 mm mecanum wheel gives 0.076.
+    // ---------------------------------------------------------------- 几何参数
+    // 车轮半径，单位为米，取实测外径的一半。
+    // 当前配置为 0.076 m，对应半径 76 mm。
     constexpr float kWheelRadiusM = 0.076f;
 
-    // Distance from the chassis centre to the front axle, in metres.
-    // Half of the front-to-rear wheel spacing.
+    // 底盘中心到前轴的距离，单位为米。
+    // 取前后轮轴距的一半。
     constexpr float kHalfWheelbaseM = 0.200f;
 
-    // Distance from the chassis centre to the left wheel line, in metres.
-    // Half of the left-to-right wheel spacing.
+    // 底盘中心到左侧车轮中心线的距离，单位为米。
+    // 取左右轮距的一半。
     constexpr float kHalfTrackM = 0.200f;
 
-    // Per-wheel direction, indexed by ESC ID - 1 (= wheels[] order).
+    // 各轮方向系数，索引为电调 ID 减 1，与 wheels[] 顺序一致。
     //
-    // Wiring on this robot: ESC1 = right front, ESC2 = left front,
-    //                       ESC3 = left rear,  ESC4 = right rear.
+    // 本车接线顺序为 ESC1 右前、ESC2 左前、
+    //                       ESC3 左后、ESC4 右后。
     //
-    // A wheel mounted mirrored (or wired with two phases swapped) turns the
-    // wrong way. Instead of rewiring, set its entry to -1.0f.
+    // 电机镜像安装或两根相线互换都可能导致转向相反。
+    // 将对应方向系数设为 -1.0f 即可修正，无需重新接线。
     //
-    // Bench result: with all +1, ESC1 and ESC4 (the whole right side, both motors
-    // are mounted mirrored) spun backwards for a forward command, so they are
-    // inverted here. Everything downstream works in "positive = drives the
-    // chassis forward" and this table is the only place that knows about the
-    // physical mounting.
+    // 台架测试时，方向系数全为 +1，发出前进指令后，
+    // 右侧镜像安装的 ESC1 和 ESC4 对应车轮均反转，
+    // 因此在此处将它们的方向系数取反。
+    // 后续控制统一以驱动底盘前进为正方向，
+    // 实际安装方向只在本表中处理。
     constexpr float kWheelDirection[4] = {
-        -1.0f, // ESC 1  right front (mirrored)
-        +1.0f, // ESC 2  left front
-        +1.0f, // ESC 3  left rear
-        -1.0f, // ESC 4  right rear (mirrored)
+        -1.0f, // 电调 1，右前（镜像安装）
+        +1.0f, // 电调 2，左前
+        +1.0f, // 电调 3，左后
+        -1.0f, // 电调 4，右后（镜像安装）
     };
 
-    // Upper bound for a single wheel's speed target (rad/s). A combined command
-    // above this is scaled proportionally for all four wheels, so the chassis
-    // keeps its direction instead of skewing. M3508 tops out near 460 rpm =
-    // 48 rad/s on the output shaft; 40 leaves margin.
+    // 单轮目标角速度上限（rad/s）。合成指令超限时，
+    // 四轮按相同比例缩放，以保持底盘运动方向。
+    // M3508 输出轴最高转速约为 460 rpm，
+    // 折合约 48 rad/s，取 40 rad/s 可留出余量。
     constexpr float kMaxWheelRadS = 40.0f;
 
-    // ------------------------------------------------------------- remote drive
-    // Full-stick translation speed (m/s) and yaw rate (rad/s) while the remote is
-    // in a driving position. Keep these low until the wheel directions have been
-    // verified on the bench.
+    // ------------------------------------------------------------- 遥控驾驶
+    // 遥控器处于驾驶档且摇杆满推时的平移速度（m/s）
+    // 和偏航角速度（rad/s）。台架确认各轮方向前，
+    // 应将这两项设为较低的值。
     // 平移满杆速度（m/s）。1.0 在整车负载下偏软，提到 1.4
     constexpr float kRemoteMaxLinearMps = 1.4f;
     constexpr float kRemoteMaxYawRadS = 2.5f;
@@ -66,15 +66,15 @@ namespace chassis_def
     constexpr float kFastMaxYawRadS =
         kMaxWheelRadS * kWheelRadiusM / (kHalfWheelbaseM + kHalfTrackM);
 
-    // VT13/VT03 switch position that means "safe: motors off". Position 0 is the
-    // default (up) position on the transmitter.
+    // VT13/VT03 的安全档位，进入该档位后电机卸力。
+    // 档位 0 对应遥控器默认的上档。
     constexpr std::uint8_t kRemoteSafeSwitch = 0;
 
     // 上电时哪个档位默认开启航向补偿。手册：C=0、N=1、S=2。
     constexpr std::uint8_t kRemoteYawOnSwitch = 2;
 
-    // 只有这个档位允许底盘运动（S）。C 档是保护，N 档留给机械臂，
-    // 两者都必须让底盘卸力，否则操作机械臂时推摇杆车会乱动。
+    // 只有 S 档允许底盘运动。C 档和 N 档下四个驱动轮均卸力，
+    // 在 N 档运行 CAN3 摩擦轮时也保持卸力。
     constexpr std::uint8_t kChassisSwitch = 2;
 
 // 本队底盘功率硬上限（W）：重装底盘按规则就是 50 W。
@@ -93,7 +93,7 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
                     : DriveLimits{kRemoteMaxLinearMps, kRemoteMaxYawRadS};
     }
 
-    // Keep diagonal translation inside the same speed limit as single-axis input.
+    // 斜向平移与单轴平移使用相同的合速度上限。
     inline void clampProtectedTranslation(float& vx, float& vy)
     {
         const float speed_sq = vx * vx + vy * vy;
@@ -116,18 +116,18 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
     constexpr float kSpinMinRadS = 2.0f;
     constexpr float kSpinRateSlewRadS2 = 20.0f; // 只限加速，减速立即生效
 
-    // Single-sine fallback and independent three-harmonic defaults.
+    // 单正弦回退参数与三正弦融合的默认参数分别设置。
     constexpr float kSpinSineAmpRadS = 1.0f;
     constexpr float kSpinSineFreqHz  = 0.5f;
     constexpr float kSpinFusionAmpRadS = 1.5f;
     constexpr float kSpinFusionScale = 2.0f;
-    constexpr std::uint8_t kSpinWaveDefault = 3; // 0 const / 1 sine / 2 bias / 3 fusion
+    constexpr std::uint8_t kSpinWaveDefault = 3; // 0 恒速，1 正弦，2 偏置，3 融合
 
 
     // 反馈超时：超过这个时间没有收到 C620 回帧就判定该轮掉线。
-    // At 500 Hz, 150 ms spans about 75 feedback periods per C620.
+    // 单台 C620 的反馈频率为 500 Hz，150 ms 约为 75 个反馈周期。
 
-    // Suppress alarms only while waiting for initial ESC feedback.
+    // 仅在等待电调首次反馈时抑制报警。
     constexpr uint32_t kFaultGraceMs = 1200;
     constexpr uint32_t kOfflineTimeoutMs = 150;
 
@@ -141,11 +141,11 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
     // 报警节流：两次蜂鸣之间至少间隔这么久，避免刷爆蜂鸣器队列。
     constexpr uint32_t kAlarmPeriodMs = 1000;
 
-    // Diagnostics use elapsed milliseconds. 10 ms spans five nominal 500 Hz cycles.
+    // 诊断按实际经过的毫秒数计时。500 Hz 下，10 ms 对应 5 个标准周期。
     constexpr uint32_t kBusDiagPeriodMs = 10;
 
-    // DriveGate stops stale control independently. A global fault would also
-    // block explicitly selected bench operation without a receiver.
+    // DriveGate 独立拦截过期的控制输入。若将其判为全局故障，
+    // 未接收遥控信号时也会阻止手动选择的台架操作。
     constexpr bool kFaultOnRemoteLoss = false;
 
     // 只对"上电后曾经上线过"的轮子做掉线检测。
@@ -207,15 +207,15 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
     constexpr float kBrakeCurrentA   = 6.00f;   // 制动电流上限（A），C620 最大 20 A
 
 
-    // ------------------------------------------------------------------- loops
-    // Velocity loop: rad/s error -> amps. The driver library default (0.5 / 0)
-    // saturates at a couple of amps and stalls in gearbox friction.
+    // ------------------------------------------------------------------- 控制环
+    // 速度环将角速度误差（rad/s）换算为电流（A）。驱动库默认增益（0.5 / 0）
+    // 在几安培时即会饱和，可能无法克服减速箱摩擦。
     // 整车负载下 1.2/0.15 偏软，提到 1.6/0.20；在线可调 speed_pid 0 <kp> <ki> <kd>
     constexpr float kSpeedKp = 1.60f;
     constexpr float kSpeedKi = 0.20f;
     constexpr float kSpeedKd = 0.00f;
-    constexpr float kSpeedMaxOutputA = 10.0f;    // output current ceiling
-    constexpr float kSpeedIntegralLimit = 5.0f;  // anti-windup clamp
+    constexpr float kSpeedMaxOutputA = 10.0f;    // 输出电流上限
+    constexpr float kSpeedIntegralLimit = 5.0f;  // 积分限幅，防止积分饱和
     constexpr float kSpeedDeadband = 0.0f;
 
     // 目标速度死区：低于这个值的轮速目标直接当成 0。
@@ -224,7 +224,7 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
     // 表现为"静止时轮子偶尔蠕动一下、电机持续发热"。取 0.10 远低于起转门槛。
     constexpr float kSpeedTargetDeadband = 0.10f;
 
-    // Current loop: amp error -> amp trim, closed on the C620 ammeter.
+    // 电流环以 C620 实测电流为反馈，将电流误差（A）换算为电流修正量（A）。
     constexpr float kCurrentKp = 0.5f;
     constexpr float kCurrentKi = 0.0f;
     constexpr float kCurrentKd = 0.0f;
@@ -237,14 +237,14 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
     // 连续 bus-off 重启会指数退避：1x / 2x / 4x / 8x，封顶 5 s。
     constexpr std::uint32_t kCanStartupGuardMs = 500;
 
-    // All four mecanum C620s (ESC 1..4) share 0x200 at 500 Hz.
+    // 四个麦轮的 C620（电调 1～4）共用 0x200 组帧，发送频率为 500 Hz。
     constexpr std::uint32_t kCanTxGroupId = 0x200;
 
-    // ------------------------------------------------------------- task timing
+    // ------------------------------------------------------------- 任务时序
     // 控制周期必须等于 C620 反馈周期（SC0：500 Hz / 2 ms）。两个方向都有约束：
     //   更慢 → 满速 2 ms 转 0.31 圈、5 ms 转 0.77 圈，trackAngle() 半圈展开会丢圈；
     //   更快 → 同一反馈样本用两次而 dt 按控制周期给，等效 Ki 翻倍。
-    constexpr std::uint32_t kPeriodTicks = 2; // FreeRTOS tick = 1 ms
+    constexpr std::uint32_t kPeriodTicks = 2; // FreeRTOS 每个节拍为 1 ms
     constexpr std::uint32_t kPeriodMs    = kPeriodTicks;
     constexpr float         kPeriodS     = static_cast<float>(kPeriodMs) * 0.001f;
     constexpr float         kControlHz   = 1000.0f / static_cast<float>(kPeriodMs);
@@ -252,12 +252,11 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
     // 超过它当作卡顿，改用标称周期（标称 2 ms 的 10 倍余量）
     constexpr float kMaxDtS = 0.020f;
 
-    // One console line per second while a shell request is active.
+    // Shell 请求生效期间，每秒输出一行控制台信息。
     constexpr std::uint32_t kLogIntervalMs = 1000;
 
-    // ------------------------------------------------------- debug: bus locator
-    // Sends a zero 0x200 frame on FDCAN1/2/3 without driving any motor, so the
-    // bus that owns a live ESC stays out of bus-off. For bring-up only.
+    // ------------------------------------------------------- 调试用总线定位
+    // 仅供初次调试使用。FDCAN3 禁止发送 0x200 探测帧。
     constexpr bool kBusProbe = false;
     constexpr std::uint32_t kProbePeriodMs = 10;
 }

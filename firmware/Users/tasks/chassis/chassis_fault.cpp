@@ -180,7 +180,7 @@ namespace chassis_fault
             for (std::size_t i = 0; i < std::size(wheels); ++i)
                 snapshot.target_speed_rad_s[i] = 0.0f;
 
-            // 日志照常打，但 `buzzer off` 之后不再蜂鸣（保护动作不受影响）
+            // 报警开关只控制提示音，故障判定和卸力保护始终生效。
             if (chassis_cmd::alarmSound() &&
                 (was_active == false ||
                  (now_ms - monitor.last_alarm_ms) >= chassis_def::kAlarmPeriodMs))
@@ -261,4 +261,4 @@ namespace chassis_fault
         snapshot.fault_healthy_ms = 0;
         return false;
     }
-} // namespace chassis_fault
+} // 命名空间 chassis_fault

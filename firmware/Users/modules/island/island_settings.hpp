@@ -3,15 +3,15 @@
 
 namespace island::control
 {
-    // Empty fields are invalid. Populate only from individual hardware measurements.
+    // 空字段视为无效。仅填写逐台实测的硬件参数。
     inline constexpr StopLimits kStopLimits{};
     inline constexpr Settings kSettings{
         .motion = {},
         .axes = {{
-            {}, // Right track
-            {}, // Left track
-            {}, // Left leg
-            {}, // Right leg
+            {}, // 右履带
+            {}, // 左履带
+            {}, // 左支腿
+            {}, // 右支腿
         }},
         .freshness_ms = 0
     };

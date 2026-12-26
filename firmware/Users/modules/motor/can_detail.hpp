@@ -17,7 +17,7 @@ inline unsigned busIndex(const FDCAN_HandleTypeDef* bus) {
     return bus_count;
 }
 
-// Protect short task/ISR exchanges on the single-core H723.
+// 保护单核 H723 上任务和中断之间的短时数据交换。
 class IrqGuard {
 public:
     IrqGuard() : mask_(__get_PRIMASK()) { __disable_irq(); }
@@ -28,4 +28,4 @@ private:
     uint32_t mask_;
 };
 
-} // namespace motor::detail
+} // 命名空间 motor::detail

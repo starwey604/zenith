@@ -37,6 +37,6 @@ Status erase_sector_4k(uint32_t addr);
 Status erase_block_64k(uint32_t addr);
 Status chip_erase();
 
-} // namespace flash
+} // 命名空间 flash
 
 #endif //INC_4PI_FLASH_HPP

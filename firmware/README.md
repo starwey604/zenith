@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | FDCAN1 | PD0 RX / PD1 TX；MessageRAMOffset = 0 | 1 Mbps Classic CAN；机械臂达妙关节 |
 | FDCAN2 | PB5 RX / PB6 TX；MessageRAMOffset = 800 | 1 Mbps Classic CAN；底盘 M3508 / C620 |
-| FDCAN3 | PD12 RX / PD13 TX；MessageRAMOffset = 1600 | 1 Mbps Classic CAN；预留，骨架未注册设备 |
+| FDCAN3 | PD12 RX / PD13 TX；MessageRAMOffset = 1600 | 1 Mbps Classic CAN；[双 M3508 摩擦轮](Users/tasks/chassis/remote-scheme.md#双摩擦轮)，左 ID 6、右 ID 7，仅发送 0x1FF |
 | SPI2 | PB13 SCK、PC1 MOSI、PC2_C MISO；PC0 / PC3 片选 | BMI088 加速度计 / 陀螺仪 |
 | TIM3_CH4 | PB1 | IMU 加热 PWM |
 | SPI6 | PA7 MOSI、PC12 SCK | WS2812 灯带数据从 MOSI 输出 |

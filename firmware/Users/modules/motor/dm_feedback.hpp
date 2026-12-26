@@ -46,7 +46,7 @@ namespace motor
         HYBRID = 4,
     };
 
-    // Classic DM status frame (four-bit node ID, 16/12/12 feedback).
+    // 达妙经典状态帧，节点 ID 占 4 位，三个反馈字段依次占 16、12、12 位。
     struct DmRawFeedback
     {
         std::uint16_t position, velocity, torque;

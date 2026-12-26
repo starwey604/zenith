@@ -1,6 +1,6 @@
 #pragma once
 
-// Shared deterministic planner. All values are in mechanism coordinates, never CAN payloads.
+// 共用的确定性规划器。所有数值均采用机构坐标，不直接表示 CAN 帧数据。
 #include "island_health.hpp"
 #include <algorithm>
 #include <array>
@@ -51,7 +51,7 @@ namespace island::motion
     {
         Phase phase{};
         Fault fault{};
-        unsigned due{}; // Bits 0/1 tracks, 2/3 legs. No hardware sink.
+        unsigned due{}; // 第 0、1 位对应履带，第 2、3 位对应支腿。此处无硬件输出。
         Pair tracks{}, legs{};
     };
 
@@ -141,7 +141,7 @@ namespace island::motion
             {
                 const bool reversing = phase == Phase::Extending;
                 phase = in.event == Event::Extend ? Phase::Extending : Phase::Retracting;
-                // A transition may coincide with the track slot. Drop the old leg target immediately.
+                // 状态切换可能恰逢履带发送时隙，此时立即丢弃旧的支腿目标。
                 start = legs = reversing ? legs : in.angle;
                 elapsed = 0;
                 leg_ms = now;
@@ -179,7 +179,7 @@ namespace island::motion
                     {
                         const float planned = std::lerp(start[i], target, u);
                         const float other = in.angle[1 - i];
-                        // Bound the leading leg by the other leg's measured travel.
+                        // 根据另一条支腿的实测行程限制领先支腿的运动。
                         legs[i] = std::clamp(planned, other - c.skew_max, other + c.skew_max);
                     }
                     if (elapsed >= c.travel_ms && near(target))

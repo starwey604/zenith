@@ -13,6 +13,7 @@
 #include "logging.h"
 #include "melody.hpp"
 #include "power_outer.hpp"
+#include "roll.hpp"
 #include "state.hpp"
 #include "supercap.hpp"
 #include <algorithm>
@@ -65,7 +66,7 @@ algo::ChassisTwist applyYaw(algo::ChassisTwist twist,
     return twist;
 }
 
-// Every early return leaves the remote four-wheel drive path.
+// 每条提前返回路径都会退出遥控四轮驱动流程。
 void publishNonDrive(ChassisState& snapshot)
 {
     supercap::cancelForceTest();
@@ -156,7 +157,7 @@ bool handleWallFlip(motor::DjiM3508Motor (&wheels)[4],
     return true;
 }
 
-} // anonymous namespace
+} // 匿名命名空间
 
 constexpr bool freshFrame(std::uint32_t now, std::uint32_t last)
 {
@@ -213,9 +214,9 @@ bool step(State& s,
     s.translation_demand = {};
 
     auto remote = state::get<RemoteState>();
-    // Check the HAL clock directly even if the receiver task has stalled.
+    // 直接读取 HAL 时钟，即使接收任务停滞也能判断超时。
     remote.online = remote.online && freshFrame(HAL_GetTick(), remote.last_rx_ms);
-    // Also detect a missed interval if both tasks resumed on a new frame.
+    // 若两个任务在收到新帧时同时恢复，也要检查前后两帧的时间间隔是否超限。
     if (remote.online && s.remote_was_online && !freshFrame(remote.last_rx_ms, s.last_frame_ms))
         remote.online = false;
     if (remote.online) s.last_frame_ms = remote.last_rx_ms;
@@ -245,7 +246,7 @@ bool step(State& s,
     }
 
     // 断线判定带 300 ms 防抖：换档位时遥控可能短暂丢帧，
-    // Do not treat the initial wait for a transmitter as a disconnect.
+    // 首次等待遥控器连接时，不判为失联。
     constexpr std::uint32_t kLossDebounceMs = 300u;
     if (!remote.online)
     {
@@ -291,6 +292,8 @@ bool step(State& s,
         return true;
     };
     const bool bench = chassis_cmd::benchOverride();
+    // 在底盘驱动条件检查排除 N 档之前，用同一份最新快照更新摩擦轮。
+    roll::tick(remote, dt_s, bench || chassis_cmd::isEmergencyStopped());
     if (!bench && s.was_bench)
         disarm(s, yaw_comp);
     s.was_bench = bench;
@@ -389,9 +392,9 @@ bool step(State& s,
         if (trig_edge && !consumed && !keyboard_support && !s.keyboard.direction)
         {
             int want = s.sub_mode;
-            if      (s.dial_zone == 1) want = s.interlock.spin ? 1 : s.sub_mode; // SPIN
-            else if (s.dial_zone == 2) want = 2; // KEYBOARD
-            else                       want = 3; // GIMBAL
+            if      (s.dial_zone == 1) want = s.interlock.spin ? 1 : s.sub_mode; // 小陀螺模式
+            else if (s.dial_zone == 2) want = 2; // 键鼠模式
+            else                       want = 3; // 云台模式
             if (want != s.sub_mode)
             {
                 s.sub_mode = want;
@@ -505,7 +508,7 @@ bool step(State& s,
             .vy_m_s   = -remote.rx * limits.linear,
             .vw_rad_s = -remote.lx * limits.yaw,
         };
-        // Sample driver input before yaw, spin and position compensation.
+        // 在叠加航向补偿、小陀螺和位置补偿之前，先采集驾驶输入。
         s.translation_demand = {twist.vx_m_s / limits.linear, twist.vy_m_s / limits.linear};
         if (snapshot.protection_gear)
             chassis_def::clampProtectedTranslation(twist.vx_m_s, twist.vy_m_s);
@@ -517,7 +520,7 @@ bool step(State& s,
                                     (twist.vw_rad_s == 0.0f);
         if (protect_drive)
         {
-            // A cap dropout at speed must not command a stop and restart.
+            // 行驶中超电掉线时，避免先发出停车指令再重新启动。
             if (!s.protected_drive.initialized)
             {
                 std::array<float, 4> cs{};
@@ -562,7 +565,7 @@ bool step(State& s,
                 constexpr float kTwoPi = 6.283185307179586f;
                 if (tuning.wave == chassis_cmd::SpinWave::fusion)
                 {
-                    // Common phase at 0.1 rad/s keeps all three harmonics continuous at wrap.
+                    // 以 0.1 rad/s 推进公共相位，使相位回绕时三个谐波都保持连续。
                     const float p = g_spin_phase;
                     phase_sin = (8.0f * std::sin(7.0f * p) +
                                  5.0f * std::sin(13.0f * p) +
@@ -755,7 +758,7 @@ bool step(State& s,
         return false;
     }
 
-    // ---- Shell Mode::twist --------------------------------------------------
+    // ---- Shell 车体速度指令（Mode::twist）----------------------------------
     const chassis_cmd::Request request = chassis_cmd::poll();
     if (request.mode == chassis_cmd::Mode::twist)
     {
@@ -841,4 +844,4 @@ float spinCapDebug()
     return g_spin_cap_dbg;
 }
 
-} // namespace chassis_remote
+} // 命名空间 chassis_remote

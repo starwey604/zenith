@@ -26,7 +26,7 @@ namespace remote
         std::uint32_t rc_frames;    ///< 0x0304 遥控数据帧（CRC 有效）
         std::uint32_t push_errors;  ///< 喂给 Parser 时被拒绝的批次数
         std::uint32_t last_rx_ms;   ///< 最近一帧 VT03 的时刻
-        std::uint32_t age_ms;       ///< now - last_rx_ms
+        std::uint32_t age_ms;       ///< 距上次接收的时间（now - last_rx_ms）
         bool online;                ///< VT03 链路在线
         bool cc_online;             ///< 自定义控制器在线
     };

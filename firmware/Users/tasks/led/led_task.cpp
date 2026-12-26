@@ -1,7 +1,7 @@
 #include "led_task.hpp"
 
 #include "cmsis_os2.h"
-#include "main.h" // CMSIS core intrinsics used by SeqBuf (__get_IPSR)
+#include "main.h" // SeqBuf 使用的 CMSIS 内核内置函数（__get_IPSR）
 #include "state.hpp"
 #include "ws2812.hpp"
 
@@ -11,9 +11,9 @@ extern "C" void StartLedTask(void* argument)
     ws2812_init();
     state::write(LedState{false, 0, 0, 0});
 
-    // Default pattern: magenta / green, 500 ms each. The shell publishes a
-    // LedState; while it requests a manual colour the blinking stops and that
-    // colour is refreshed instead. This task is the only writer of SPI6.
+    // 默认在品红色和绿色之间交替，每种颜色持续 500 ms。Shell 通过
+    // LedState 发布手动指定的颜色。手动设置生效期间暂停闪烁，
+    // 持续刷新指定颜色。仅本任务写入 SPI6。
     for(;;)
     {
         const auto led = state::get<LedState>();

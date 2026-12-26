@@ -62,7 +62,7 @@ namespace shell_system
             key_buf[key.size()] = '\0';
             return kvdb_service_get();
         }
-    } // anonymous namespace
+    } // 匿名命名空间
 
     void cmd_sys_info()
     {
@@ -116,7 +116,7 @@ namespace shell_system
         log_inf("[imu_cal] requested; ins task re-zeroes the gyro when still");
     }
 
-    // VOFA and the text console share UART10. Streaming mutes text TX only.
+    // VOFA 与文本控制台共用 UART10。发送数据流期间仅暂停文本发送。
     void cmd_vofa(std::string_view mode)
     {
         if (mode == "off")
@@ -493,4 +493,4 @@ namespace shell_system
                 static_cast<unsigned>(cc.payload[7]));
     }
 
-} // namespace shell_system
+} // 命名空间 shell_system

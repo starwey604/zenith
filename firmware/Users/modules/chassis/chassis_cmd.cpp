@@ -9,8 +9,8 @@ namespace chassis_cmd
 {
     namespace
     {
-        // Written and read from different tasks, so every field is its own
-        // atomic. Value is kept in milli-units to avoid a float in the atomic.
+        // 不同任务会读写这些字段，因此每个字段都使用独立的原子变量。
+        // 数值放大 1000 倍后按整数保存，避免使用浮点原子变量。
         std::atomic<std::uint8_t> g_mode{static_cast<std::uint8_t>(Mode::off)};
         std::atomic<std::uint8_t> g_wheel{0};
         std::atomic<std::int32_t> g_milli{0};
@@ -70,13 +70,13 @@ namespace chassis_cmd
         if (wheel > 3 || mode == Mode::off)
             return;
         if (g_estop.load(std::memory_order_acquire))
-            return; // latched: refuse new motion until the operator clears it
+            return; // 急停锁存期间拒绝新的运动请求，直到操作员解除急停
 
         const std::uint32_t clamped = hold_ms > kMaxHoldMs ? kMaxHoldMs : hold_ms;
         if (clamped == 0)
             return;
 
-        // Disarm first so the task never sees a half-updated request.
+        // 先撤销使能，防止任务读到更新了一半的请求。
         g_mode.store(static_cast<std::uint8_t>(Mode::off), std::memory_order_release);
         g_wheel.store(wheel, std::memory_order_relaxed);
         g_milli.store(toMilli(value), std::memory_order_relaxed);
@@ -315,8 +315,8 @@ namespace chassis_cmd
 
     void setGains(const Loop loop, const std::uint8_t wheel, const float kp, const float ki, const float kd)
     {
-        // Publish the values first, then raise the flag so the task never reads a
-        // half-written set of gains.
+        // 先发布全部增益参数，再置位更新标志，
+        // 避免任务读到不完整的一组参数。
         g_gain_pending.store(false, std::memory_order_release);
         g_gain_loop.store(static_cast<std::uint8_t>(loop), std::memory_order_relaxed);
         g_gain_wheel.store(wheel, std::memory_order_relaxed);
@@ -444,7 +444,7 @@ namespace chassis_cmd
 
     namespace
     {
-        // Single-core MCU: keep the snapshot and pending bit indivisible.
+        // 在单核 MCU 上，确保快照与待处理标志的操作不可分割。
         struct SpinGuard {
             const std::uint32_t primask = __get_PRIMASK();
             SpinGuard() { __disable_irq(); }

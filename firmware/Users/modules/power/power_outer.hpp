@@ -42,4 +42,4 @@ namespace power_outer
         bool  valid;
     };
     [[nodiscard]] Diag diag();
-} // namespace power_outer
+} // 命名空间 power_outer

@@ -26,7 +26,7 @@ namespace power_outer
             float invalid_for_s = 0.0f;
         };
         Inner g_inner{};
-    } // namespace
+    } // 匿名命名空间
 
     void update(const float measured_w, const float target_w, const bool measured_valid,
                 const bool fault_safe, const float dt_s)
@@ -121,4 +121,4 @@ namespace power_outer
     {
         return {trimW(), g_inner.error_w, g_inner.filtered_w, g_inner.valid};
     }
-} // namespace power_outer
+} // 命名空间 power_outer

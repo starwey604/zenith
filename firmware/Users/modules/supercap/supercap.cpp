@@ -16,7 +16,7 @@ namespace supercap
     {
         constexpr std::uint32_t kCtrlId = 0x001; // 控制帧
         constexpr std::uint32_t kFbId   = 0x100; // 反馈帧
-        constexpr std::uint32_t kTxDiv  = 5;     // 500 Hz / 5 = 100 Hz
+        constexpr std::uint32_t kTxDiv  = 5;     // 每 5 个底盘周期发送一次，500 Hz 分频至 100 Hz
         // 本队真实底盘功率上限：50 W。裁判系统在测试模式下可能下发更高的值
         // （实测下发过 80 W），这里**不采纳**，默认就按 50 W 走。
         constexpr std::uint8_t  kDefaultLimitW = 50;
@@ -46,12 +46,12 @@ namespace supercap
         std::atomic<float>          g_p_target_w{50.0f};
     // SC4 自动模式：P_target = DATA[2] + 有效加速量
     std::atomic<bool>           g_auto{true};
-    // SC8 presets share the same safety policy and independent referee limit.
+    // SC8 各预设共用同一套安全策略，裁判功率上限独立处理。
     // 常规档同样使用 50 W 加速量，所以 boost 默认开着、加速量默认 50 W。
     std::atomic<bool>           g_boost_on{true};
     std::atomic<float>          g_boost_w{50.0f};
     std::atomic<bool>           g_fast_gear{false};
-    // Only the chassis task can grant the test request after checking live inputs.
+    // 只有底盘任务核对实时输入后，才能批准测试请求。
     std::atomic<bool>           g_force_ready{false};
     std::atomic<bool>           g_force_fast_gear{false};
     std::atomic<bool>           g_protected{true};
@@ -95,7 +95,7 @@ namespace supercap
                     g_loss_count.fetch_add(1U, std::memory_order_relaxed);
             }
             g_rx_count.fetch_add(1U, std::memory_order_relaxed);
-            // This callback is the only writer. Publish the latch with the sample.
+            // 该回调是唯一的写入方，锁存状态与采样值一同发布。
             static bool held = false;
             held = safety::nextHold(held, f.energy_pct, f.available != 0U);
             f.energy_hold = held;
@@ -126,7 +126,7 @@ namespace supercap
             st.tx_count         = g_tx_count.load(std::memory_order_relaxed);
             st.max_gap_ms       = g_max_gap_ms.load(std::memory_order_relaxed);
             st.loss_count       = g_loss_count.load(std::memory_order_relaxed);
-            // Service protections before any early return from the chassis task.
+            // 底盘任务提前返回前，必须先处理保护逻辑。
             static safety::Protection guard{};
             guard.update(st.available, st.energy_pct, g_buffer_energy_j.load());
             st.low_energy = guard.low_energy;
@@ -136,7 +136,7 @@ namespace supercap
             using safety::GearRequest;
             const auto pending = driveStopped() ? GearRequest::Stopped :
                 g_request.exchange(GearRequest::None);
-            // Low referee buffer is the only energy lock this test may ignore.
+            // 此测试仅允许忽略裁判缓冲能量不足引起的能量锁定。
             const bool can_force = drive_ready && g_referee_online.load() &&
                                    !guard.unavailable && !guard.low_energy &&
                                    !st.energy_hold && enabled() && pending != GearRequest::Stopped;
@@ -182,7 +182,7 @@ namespace supercap
             if (motor::MotorBase::sendClassicFrame(&hfdcan2, kCtrlId, data, sizeof(data)))
                 g_tx_count.fetch_add(1U, std::memory_order_relaxed);
         }
-    } // namespace
+    } // 匿名命名空间
 
     bool init()
     {
@@ -308,13 +308,13 @@ namespace supercap
         auto pending = g_request.load();
         if (pending == GearRequest::Stopped) return !fast;
         if (fast && gearProtected()) return false;
-        // Never overwrite a stop that interrupted a Shell request.
+        // 若停止请求打断了 Shell 请求，后者不得覆盖停止状态。
         return g_request.compare_exchange_strong(pending, fast ? GearRequest::Fast : GearRequest::Normal);
     }
 
     void applyGearPreset(bool fast)
     {
-        // A protective downshift must not undo an explicit cap_set 0.
+        // 保护降档不得撤销通过 cap_set 0 明确下达的关闭指令。
         if (fast && (driveStopped() || !enabled() || (gearProtected() && !forceFastGear()))) return;
         if (!fast) g_force_fast_gear.store(false);
         if (fast)
@@ -395,10 +395,10 @@ namespace supercap
         input.low_buffer = fb.low_buffer;
         input.buffer_energy_j = g_buffer_energy_j.load(std::memory_order_relaxed);
         input.buffer_valid = input.buffer_energy_j >= 0.0f;
-        // TEST ONLY: the forced fast gear skips the safety protect derate and
-        // the 255 W manual ceiling so its 300 W preset reaches the limiter.
+        // 仅供测试。强制加速档跳过安全降额和手动模式下的 255 W 上限，
+        // 使 300 W 预设值传递到限幅器。
         input.test_bypass = forceFastGear() && fastGear() && enabled() && !driveStopped();
-        // The policy applies the energy ramp exactly once.
+        // 策略只应用一次能量斜坡。
         return safety::evaluate(input, automatic && enabled() && boostEnabled() ? boostW() : 0.0f);
     }
 
@@ -418,8 +418,8 @@ namespace supercap
         {
             const auto limit = static_cast<std::uint8_t>(
                 std::clamp(watts, 30.0f, 255.0f));
-            // DATA[2] is the referee limit and is deliberately kept separate
-            // from the local P_target boost/derating calculation.
+            // DATA[2] 表示裁判功率上限，
+            // 与本地 P_target 的加速增益和降额计算分开处理。
             g_limit_w.store(limit, std::memory_order_relaxed);
         }
     }

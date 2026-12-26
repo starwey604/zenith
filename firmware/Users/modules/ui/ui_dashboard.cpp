@@ -34,8 +34,8 @@ namespace ui_dashboard
             ui::Color color;
         };
 
-        // Text starts at the upper left of each slot on the 1920 x 1080 HUD.
-        // Reuse the original names and layers when moving existing labels.
+        // 在 1920 × 1080 的抬头显示界面中，文字从各显示区域的左上角开始绘制。
+        // 移动已有标签时沿用原有名称和图层。
         constexpr TextStyle kRows[] = {
             {"hdr", 0,  560, 158, 210, 32, 4, ui::kWhite},
             {"cap", 1,  560, 103, 450, 27, 3, ui::kGreen},
@@ -55,8 +55,8 @@ namespace ui_dashboard
         std::atomic<osThreadId_t> task_id{nullptr};
         std::atomic<std::uint32_t> sample_hz{}, cpu_permille{};
 
-        // Only uiThread modifies the snapshot and pending rows. Coalesce
-        // changes in place so the UART never drains a backlog of stale data.
+        // 只有 uiThread 可以修改快照和待发送的行。直接在原处合并变更，
+        // 避免串口持续发送积压的过期数据。
         struct Display {
             SuperCapState cap{};
             RefereeState ref{};
@@ -82,7 +82,7 @@ namespace ui_dashboard
 
         constexpr std::int32_t kMissing = 1000001;
 
-        // Track only visible tenths so IMU noise cannot monopolize the TX slots.
+        // 只跟踪界面可见的十分位变化，避免 IMU 噪声占满发送时隙。
         std::int32_t tenths(float value)
         {
             if (!(value > -100000.0f && value < 100000.0f))
@@ -104,7 +104,7 @@ namespace ui_dashboard
             pending[Chassis] |= old.online != cap.online || old.chassis_power_w != cap.chassis_power_w;
             pending[Mode] |= current.keyboard != ch.keyboard_mode || current.spinning != ch.spin_mode ||
                              current.climbing != climbing || current.gear != gear;
-            // Only sample DATA[2] when a new 0x001 frame has entered the CAN TX queue.
+            // 仅在新的 0x001 帧进入 CAN 发送队列后采样 DATA[2]。
             if (cap.tx_count != old.tx_count)
             {
                 pending[Buffer] |= !current.have_limit || current.limit_w != cap.tx_power_limit_w;
@@ -245,7 +245,7 @@ namespace ui_dashboard
             }
             *p = '\0';
 
-            // Shrink long values instead of overlapping the next column.
+            // 数值过长时缩小字号，避免与下一列重叠。
             auto font = row.font;
             const auto length = static_cast<std::uint32_t>(p - buf);
             if (length * font > row.max_width)
@@ -253,13 +253,13 @@ namespace ui_dashboard
             const auto operate = add[index] ? ui::kAdd : ui::kModify;
             if (ui::drawText(row.layer, color, row.name, row.x, row.y, font, buf, operate, row.stroke))
             {
-                // A client may ignore ADD for an existing row. Follow it with one
-                // rate-limited MODIFY so a missed limit change cannot persist.
+                // 客户端可能忽略对已有行的 ADD 操作。随后按限频要求
+                // 补发一次 MODIFY，避免漏掉的功率上限更新长期无法显示。
                 pending[index] = index == Buffer && add[index];
                 add[index] = false;
             }
         }
-    } // namespace
+    } // 匿名命名空间
 
     void init()
     {
@@ -400,4 +400,4 @@ namespace ui_dashboard
         const auto id = task_id.load();
         return {sample_hz.load(), cpu_permille.load(), id ? osThreadGetStackSpace(id) : 0U};
     }
-} // namespace ui_dashboard
+} // 命名空间 ui_dashboard
